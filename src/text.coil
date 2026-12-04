@@ -5,7 +5,7 @@
 // Search is plain loops over `s[i]`, which reads the string in place; the
 // compiler runs the no-match stretches 64 bytes at a time
 // (coil-lang `docs/internals/byte-simd.md`).
-use string::{to_bytes, from_bytes, slice_bytes};
+use string::{from_bytes, slice_bytes};
 use ascii::is_space;
 
 fn sub(string s, int start, int end) -> Result<string, string> {
@@ -115,6 +115,10 @@ fn rfind_at(string hay, string needle) -> int {
 // Bytes `start..end` of `s`; the offsets sit next to ASCII bytes, so they
 // are character boundaries.
 fn ascii_cut(string s, int start, int end) -> string {
+    // The whole string is `s` itself: no slice, so no copy of a long one.
+    if start <= 0 && end >= s.len() {
+        return s;
+    }
     return match slice_bytes(s, start, end) {
         Result::Ok(x) => x,
         Result::Err(_) => panic "text: cut inside a character",
@@ -124,11 +128,23 @@ fn ascii_cut(string s, int start, int end) -> string {
 // `s` with each byte in `from_lo..=from_hi` moved by `delta`; ASCII-only
 // changes keep the UTF-8 valid (the all-ASCII fast path of the case maps).
 fn shift_ascii(string s, byte from_lo, byte from_hi, int delta) -> string {
-    let b = to_bytes(s);
-    let out: Vec<byte> = Vec::new();
+    let n = s.len();
     let i = 0;
-    while i < b.len() {
-        let c = b[i];
+    while i < n && (s[i] < from_lo || s[i] > from_hi) {
+        i = i + 1;
+    }
+    // Nothing to change: `s` itself, no copy.
+    if i >= n {
+        return s;
+    }
+    let out: Vec<byte> = Vec::with_capacity(n);
+    let j = 0;
+    while j < i {
+        out.push(s[j]);
+        j = j + 1;
+    }
+    while i < n {
+        let c = s[i];
         if c >= from_lo && c <= from_hi {
             out.push(((c as int) + delta) as byte);
         } else {
@@ -435,6 +451,9 @@ fn next_char(string s, int i) -> int {
 // Byte slice at offsets a `Pattern` reported; those sit on character
 // boundaries, so a decode error is a broken `Pattern` instance.
 fn span_text(string s, int start, int end) -> string {
+    if start <= 0 && end >= s.len() {
+        return s;
+    }
     return match slice_bytes(s, start, end) {
         Result::Ok(x) => x,
         Result::Err(_) => panic "text: pattern span splits a character",
