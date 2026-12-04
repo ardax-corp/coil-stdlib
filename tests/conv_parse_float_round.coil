@@ -1,0 +1,113 @@
+use tests::assert;
+use string::format;
+use conv::parse_float;
+use num::is_infinite;
+
+// `parse_float` returns the double nearest the decimal text, ties to
+// even, so the shortest text `format("%f", x)` prints parses back to `x`
+// (#120).
+
+fn back(float x) -> bool {
+    let text = format("%f", x);
+    return match parse_float(text) {
+        Result::Ok(y) => y == x,
+        Result::Err(_) => false,
+    };
+}
+
+test("parse_float: 17-digit shortest text parses back (#120)") {
+    assert!(parse_float("0.30000000000000004")? == 0.1 + 0.2);
+    assert!(back(0.1 + 0.2));
+    assert!(back(1.0 / 3.0));
+    assert!(back(2.0 / 3.0));
+    assert!(back(123456789.12345678));
+}
+
+// The shortest text of the double `parse_float(text)` returns.
+fn shortest(string text) -> string {
+    return match parse_float(text) {
+        Result::Ok(y) => format("%f", y),
+        Result::Err(e) => e,
+    };
+}
+
+test("parse_float: nearest double on hard inputs (#120)") {
+    assert!(shortest("1e23") == "1e23");
+    assert!(shortest("8.988465674311579e307") == "8.988465674311579e307");
+    assert!(shortest("1.7976931348623157e308") == "1.7976931348623157e308");
+    assert!(shortest("2.2250738585072014e-308") == "2.2250738585072014e-308");
+    assert!(shortest("2.2250738585072011e-308") == "2.225073858507201e-308");
+    assert!(shortest("4.9406564584124654e-324") == "5e-324");
+    assert!(shortest("0.000000000000000000000000000001") == "1e-30");
+    assert!(shortest("123456789012345678901234567890") == "1.2345678901234568e29");
+    assert!(parse_float("1e-400")? == 0.0);
+    assert!(is_infinite(parse_float("1e309")?));
+    assert!(is_infinite(parse_float("-1e309")?));
+}
+
+test("parse_float: halfway cases round to even (#120)") {
+    // 2^53 + 1 and 2^53 + 3 sit halfway between two doubles.
+    assert!(parse_float("9007199254740993")? == 9007199254740992.0);
+    assert!(parse_float("9007199254740995")? == 9007199254740996.0);
+    // A digit past the halfway point rounds up.
+    assert!(parse_float("9007199254740993.0000000000000000000001")? == 9007199254740994.0);
+}
+
+test("parse_float: round trip over many doubles (#120)") {
+    let seed = 88172645463325252;
+    let i = 0;
+    let bad = 0;
+    while i < 2000 {
+        seed = seed ^ (seed << 13);
+        seed = seed ^ (seed >> 7);
+        seed = seed ^ (seed << 17);
+        let m = (seed >> 11) & 9007199254740991;
+        let x = (m as float) / 9007199254740992.0;
+        // Spread over magnitudes: 10^-40 .. 10^40.
+        let k = (seed & 127) % 81 - 40;
+        let scale = 1.0;
+        let j = 0;
+        while j < (if k < 0 {
+            0 - k
+        } else {
+            k
+        }) {
+            scale = scale * 10.0;
+            j = j + 1;
+        }
+        let v = if k < 0 {
+            x / scale
+        } else {
+            x * scale
+        };
+        if !back(v) || !back(0.0 - v) {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    assert!(bad == 0);
+}
+
+test("parse_float: 18 to 20 digit mantissas (#120)") {
+    assert!(parse_float("123456789012345678")? == 123456789012345680.0);
+    assert!(parse_float("1234567890123456789")? == 1234567890123456800.0);
+    assert!(parse_float("12345678901234567890")? == 12345678901234567000.0);
+    assert!(parse_float("0.000123456789012345678")? == 0.00012345678901234567);
+}
+
+test("parse_float: still rejects what is not a number") {
+    assert!(parse_float("").is_err());
+    assert!(parse_float("-").is_err());
+    assert!(parse_float(".").is_err());
+    assert!(parse_float("1.2.3").is_err());
+    assert!(parse_float("1e").is_err());
+    assert!(parse_float("1e+").is_err());
+    assert!(parse_float("e5").is_err());
+    assert!(parse_float("12a").is_err());
+    assert!(parse_float(" 1.5 ")? == 1.5);
+    assert!(parse_float("1.")? == 1.0);
+    assert!(parse_float("-0")? == 0.0);
+    assert!(shortest("-0") == format("%f", -1.0 * 0.0));
+    assert!(shortest("-1e-400") == format("%f", -1.0 * 0.0));
+    assert!(parse_float("1e99999999999999999999")? > 1.0);
+}

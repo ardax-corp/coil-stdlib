@@ -214,9 +214,367 @@ fn parse_int(string s) -> Result<int, string> {
     return parse_int_radix(s, 10)?;
 }
 
+/// `10^k` for `0 <= k <= 22`: every one of them is a double exactly.
+fn __pow10(int k) -> float {
+    // Each partial product is a power of ten below 10^23: exact.
+    let r = 1.0;
+    let i = 0;
+    while i < k {
+        r = r * 10.0;
+        i = i + 1;
+    }
+    return r;
+}
+
+/// The double nearest `m * 10^(dp - nd)` in one rounding, when `m` (`nd`
+/// digits) and the power of ten are both exact doubles, so that one
+/// multiplication or division is correctly rounded (Clinger's fast path);
+/// `None` otherwise.
+fn __exact_float(int m, int nd, int dp) -> Option<float> {
+    if nd > 15 {
+        return Option::None;
+    }
+    let e = dp - nd;
+    if e >= 0 - 22 && e < 0 {
+        return Option::Some((m as float) / __pow10(0 - e));
+    }
+    if e >= 0 && e <= 22 {
+        return Option::Some((m as float) * __pow10(e));
+    }
+    // `123e25` is `1230000e20`: an exact mantissa still, below 10^15.
+    if e > 22 && e - 22 <= 15 - nd {
+        let scaled = m;
+        let k = 0;
+        while k < e - 22 {
+            scaled = scaled * 10;
+            k = k + 1;
+        }
+        return Option::Some((scaled as float) * __pow10(22));
+    }
+    return Option::None;
+}
+
+/// `2^e` for `-1074 <= e <= 1023`, exactly.
+fn __pow2(int e) -> float {
+    let base = if e < 0 {
+        0.5
+    } else {
+        2.0
+    };
+    let n = if e < 0 {
+        0 - e
+    } else {
+        e
+    };
+    let r = 1.0;
+    while n > 0 {
+        if (n & 1) == 1 {
+            r = r * base;
+        }
+        base = base * base;
+        n = n >> 1;
+    }
+    return r;
+}
+
+/// Significant digits kept exactly by [`DecimalDigits`]; a nonzero digit past
+/// them only sets `trunc`, which is all rounding needs of it.
+fn __decimal_digits_max() -> int {
+    return 800;
+}
+
+/// A nonnegative decimal `0.d[0] d[1] ... * 10^dp` that shifts by powers
+/// of two exactly: the slow path of `parse_float` (the simple decimal
+/// conversion of Go's `strconv`).
+class DecimalDigits {
+    /// Digit values, most significant first, with no leading or trailing
+    /// zeros.
+    d: Vec<int>,
+    dp: int,
+    /// Nonzero digits past the kept ones were dropped.
+    trunc: bool,
+}
+
+impl DecimalDigits {
+    /// The digits of the mantissa `b[start..end]` (digits and at most one
+    /// `.`), its decimal point at `dp`.
+    pub static fn read(Vec<byte> b, int start, int end, int dp) -> DecimalDigits {
+        let digits: Vec<int> = [];
+        let trunc = false;
+        let i = start;
+        while i < end {
+            if is_digit(b[i]) {
+                let digit = digit_val(b[i]) ?? 0;
+                if digits.len() > 0 || digit != 0 {
+                    if digits.len() < __decimal_digits_max() {
+                        digits.push(digit);
+                    } else if digit != 0 {
+                        trunc = true;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        let a = new DecimalDigits(digits, dp, trunc);
+        a.trim();
+        return a;
+    }
+
+    /// The digits of `m`, which has `nd` of them (`nd <= 18`), its
+    /// decimal point at `dp`.
+    pub static fn of_int(int m, int nd, int dp) -> DecimalDigits {
+        let digits: Vec<int> = [];
+        let i = 0;
+        while i < nd {
+            digits.push(0);
+            i = i + 1;
+        }
+        let rest = m;
+        let j = nd - 1;
+        while j >= 0 {
+            digits[j] = rest % 10;
+            rest = rest / 10;
+            j = j - 1;
+        }
+        let a = new DecimalDigits(digits, dp, false);
+        a.trim();
+        return a;
+    }
+
+    fn trim() {
+        while self.d.len() > 0 && self.d[self.d.len() - 1] == 0 {
+            let _ = self.d.pop();
+        }
+        if self.d.len() == 0 {
+            self.dp = 0;
+        }
+    }
+
+    /// Multiplies by `2^k` (`k > 0`) or divides by `2^-k`.
+    fn shift(int k) {
+        if self.d.len() == 0 {
+            return;
+        }
+        let left = k;
+        while left > 59 {
+            self.shift_left(59);
+            left = left - 59;
+        }
+        while left < 0 - 59 {
+            self.shift_right(59);
+            left = left + 59;
+        }
+        if left > 0 {
+            self.shift_left(left);
+        } else if left < 0 {
+            self.shift_right(0 - left);
+        }
+    }
+
+    /// Multiplies by `2^k`, `1 <= k <= 59`, in place: every partial sum
+    /// stays below `10 * 2^k`, and the carry out of the top digit is below
+    /// `2^59`, so at most 18 new digits.
+    fn shift_left(int k) {
+        let d = mut self.d;
+        let nd = d.len();
+        let room = 18;
+        let j = 0;
+        while j < room {
+            d.push(0);
+            j = j + 1;
+        }
+        // Low digits first, each written `room` places up, past every
+        // digit still to read.
+        let n = 0;
+        let r = nd - 1;
+        let w = nd + room - 1;
+        while r >= 0 {
+            n = n + (d[r] << k);
+            d[w] = n % 10;
+            n = n / 10;
+            r = r - 1;
+            w = w - 1;
+        }
+        while n > 0 {
+            d[w] = n % 10;
+            n = n / 10;
+            w = w - 1;
+        }
+        let start = w + 1;
+        let total = nd + room - start;
+        self.dp = self.dp + (total - nd);
+        let keep = if total > __decimal_digits_max() {
+            __decimal_digits_max()
+        } else {
+            total
+        };
+        let i = 0;
+        while i < total {
+            let digit = d[start + i];
+            if i < keep {
+                d[i] = digit;
+            } else if digit != 0 {
+                self.trunc = true;
+            }
+            i = i + 1;
+        }
+        while d.len() > keep {
+            let _ = d.pop();
+        }
+        self.trim();
+    }
+
+    /// Divides by `2^k`, `1 <= k <= 59`.
+    fn shift_right(int k) {
+        let d = mut self.d;
+        let nd = d.len();
+        let r = 0;
+        let w = 0;
+        let n = 0;
+        while (n >> k) == 0 {
+            if r >= nd {
+                if n == 0 {
+                    d.clear();
+                    self.dp = 0;
+                    return;
+                }
+                while (n >> k) == 0 {
+                    n = n * 10;
+                    r = r + 1;
+                }
+                break;
+            }
+            n = n * 10 + d[r];
+            r = r + 1;
+        }
+        self.dp = self.dp - (r - 1);
+        let mask = (1 << k) - 1;
+        while r < nd {
+            let next = d[r];
+            d[w] = n >> k;
+            w = w + 1;
+            n = (n & mask) * 10 + next;
+            r = r + 1;
+        }
+        while n > 0 {
+            let digit = n >> k;
+            n = n & mask;
+            if w < __decimal_digits_max() {
+                if w < d.len() {
+                    d[w] = digit;
+                } else {
+                    d.push(digit);
+                }
+                w = w + 1;
+            } else if digit > 0 {
+                self.trunc = true;
+            }
+            n = n * 10;
+        }
+        while d.len() > w {
+            let _ = d.pop();
+        }
+        self.trim();
+    }
+
+    /// Whether rounding at digit `nd` goes up: past half, or exactly half
+    /// with an odd digit before it (ties to even) or dropped digits after.
+    fn rounds_up_at(int nd) -> bool {
+        if nd < 0 || nd >= self.d.len() {
+            return false;
+        }
+        if self.d[nd] == 5 && nd + 1 == self.d.len() {
+            if self.trunc {
+                return true;
+            }
+            return nd > 0 && self.d[nd - 1] % 2 == 1;
+        }
+        return self.d[nd] >= 5;
+    }
+
+    /// The integer part, rounded to nearest with ties to even.
+    fn rounded_integer() -> int {
+        let n = 0;
+        let i = 0;
+        while i < self.dp && i < self.d.len() {
+            n = n * 10 + self.d[i];
+            i = i + 1;
+        }
+        while i < self.dp {
+            n = n * 10;
+            i = i + 1;
+        }
+        if self.rounds_up_at(self.dp) {
+            n = n + 1;
+        }
+        return n;
+    }
+
+    /// The double nearest the decimal: scale it into `[0.5, 1)` by powers of two,
+    /// then round its top 53 bits (or the subnormal's fewer).
+    pub fn to_float() -> float {
+        if self.d.len() == 0 || self.dp < 0 - 330 {
+            return 0.0;
+        }
+        let infinity = __pow2(1023) * 2.0;
+        if self.dp > 310 {
+            return infinity;
+        }
+        // Bits that move the decimal point past 1, 2, ... 8 digits at once.
+        let steps = [1, 3, 6, 9, 13, 16, 19, 23, 26];
+        let exp = 0;
+        while self.dp > 0 {
+            let n = if self.dp >= 9 {
+                27
+            } else {
+                steps[self.dp]
+            };
+            self.shift(0 - n);
+            exp = exp + n;
+        }
+        while self.dp < 0 || (self.dp == 0 && self.d[0] < 5) {
+            let n = if 0 - self.dp >= 9 {
+                27
+            } else {
+                steps[0 - self.dp]
+            };
+            self.shift(n);
+            exp = exp - n;
+        }
+        // Now the decimal is in [0.5, 1): the value is `self * 2^exp`, `2 * self` in [1, 2).
+        exp = exp - 1;
+        if exp < 0 - 1022 {
+            // Subnormal: fewer bits of mantissself.
+            let n = 0 - 1022 - exp;
+            self.shift(0 - n);
+            exp = exp + n;
+        }
+        if exp > 1023 {
+            return infinity;
+        }
+        self.shift(53);
+        let mant = self.rounded_integer();
+        if mant == (1 << 53) {
+            mant = mant >> 1;
+            exp = exp + 1;
+            if exp > 1023 {
+                return infinity;
+            }
+        }
+        if (mant & (1 << 52)) == 0 {
+            return (mant as float) * __pow2(0 - 1074);
+        }
+        return (mant as float) * __pow2(exp - 52);
+    }
+}
+
 /// Parses a decimal float such as `"3.5"`, `"-0.25"`, `"1e3"` or `"42"`.
 ///
 /// Surrounding ASCII whitespace, a sign and an exponent (`e` or `E`) are accepted.
+///
+/// The result is the double nearest the text, halfway cases to even, so the
+/// shortest text `format("%f", x)` prints parses back to `x`. Text past the
+/// largest double gives infinity, and text below the smallest gives zero.
 ///
 /// # Errors
 ///
@@ -237,93 +595,111 @@ fn parse_float(string s) -> Result<float, string> {
     }
 
     let i = 0;
-    let sign = 1.0;
+    let negative = false;
     if b[i] == "-" || b[i] == "+" {
-        if b[i] == "-" {
-            sign = -1.0;
-        }
+        negative = b[i] == "-";
         i = i + 1;
     }
     if i >= b.len() {
         raise "invalid float";
     }
 
-    let value = 0.0;
+    // The mantissa `0.d1 d2 ... dn * 10^dp`: `nd` significant digits (from
+    // the first nonzero one, trailing zeros included) and the first 18 of
+    // them in `m`.
+    let start = i;
+    let nd = 0;
+    let dp = 0;
+    let m = 0;
     let saw_digit = false;
+    let saw_dot = false;
     while i < b.len() {
-        if is_digit(b[i]) == false {
+        if b[i] == "." {
+            if saw_dot {
+                break;
+            }
+            saw_dot = true;
+            dp = nd;
+        } else if is_digit(b[i]) {
+            saw_digit = true;
+            let digit = digit_val(b[i]) ?? 0;
+            if digit == 0 && nd == 0 {
+                dp = dp - 1;
+            } else {
+                if nd < 18 {
+                    m = m * 10 + digit;
+                }
+                nd = nd + 1;
+            }
+        } else {
             break;
         }
-        let whole_digit = digit_val(b[i]) ?? 0;
-        value = value * 10.0 + (whole_digit as float);
-        saw_digit = true;
         i = i + 1;
-    }
-
-    let frac_places: int = 0;
-    if i < b.len() {
-        if b[i] == "." {
-            i = i + 1;
-            while i < b.len() {
-                if is_digit(b[i]) == false {
-                    break;
-                }
-                let fraction_digit = digit_val(b[i]) ?? 0;
-                value = value * 10.0 + (fraction_digit as float);
-                frac_places = frac_places + 1;
-                saw_digit = true;
-                i = i + 1;
-            }
-        }
     }
     if !saw_digit {
         raise "invalid float";
     }
-
-    let p: int = 0;
-    while p < frac_places {
-        value = value / 10.0;
-        p = p + 1;
+    if !saw_dot {
+        dp = nd;
     }
+    let end = i;
 
-    let exponent: int = 0;
-    let divide_exp = false;
     if i < b.len() {
         if b[i] == "e" || b[i] == "E" {
             i = i + 1;
+            let exp_negative = false;
             if i < b.len() {
                 if b[i] == "-" || b[i] == "+" {
-                    divide_exp = b[i] == "-";
+                    exp_negative = b[i] == "-";
                     i = i + 1;
                 }
             }
             let exponent_start = i;
+            let exponent = 0;
             while i < b.len() {
                 if is_digit(b[i]) == false {
                     break;
                 }
-                let exponent_digit: int = digit_val(b[i]) ?? 0;
-                exponent = exponent * 10 + exponent_digit;
+                // Past any double's range either way; stop before overflow.
+                if exponent < 100000 {
+                    exponent = exponent * 10 + (digit_val(b[i]) ?? 0);
+                }
                 i = i + 1;
             }
             if i == exponent_start {
                 raise "invalid float";
             }
+            dp = if exp_negative {
+                dp - exponent
+            } else {
+                dp + exponent
+            };
         }
     }
     if i != b.len() {
         raise "invalid float";
     }
 
-    let scaled = sign * value;
-    let e: int = 0;
-    while e < exponent {
-        if divide_exp {
-            scaled = scaled / 10.0;
-        } else {
-            scaled = scaled * 10.0;
+    let magnitude = if nd == 0 {
+        0.0
+    } else {
+        match __exact_float(m, nd, dp) {
+            Option::Some(x) => x,
+            Option::None => {
+                // Up to 18 digits are all in `m` already.
+                let digits = if nd <= 18 {
+                    DecimalDigits::of_int(m, nd, dp)
+                } else {
+                    DecimalDigits::read(b, start, end, dp)
+                };
+                digits.to_float()
+            },
         }
-        e = e + 1;
-    }
-    return scaled;
+    };
+    // `-1.0 * 0.0` is `-0.0`, as `"-0"` says.
+    return if negative {
+        -1.0 * magnitude
+    } else {
+        magnitude
+    };
 }
