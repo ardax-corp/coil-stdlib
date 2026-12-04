@@ -50,32 +50,32 @@ test("pad text preserves wide input") {
 }
 
 test("lines handles crlf") {
-    let rows = "a\r\nb".lines();
+    let rows = "a\r\nb".lines().to_vec();
     assert!(rows.len() == 2);
     assert!(rows[0] == "a");
     assert!(rows[1] == "b");
 }
 
 test("a final newline ends the last line rather than starting a new one (#74)") {
-    let rows = "a\r\nb\n".lines();
+    let rows = "a\r\nb\n".lines().to_vec();
     assert!(rows.len() == 2);
     assert!(rows[0] == "a");
     assert!(rows[1] == "b");
-    let one = "a\r\n".lines();
+    let one = "a\r\n".lines().to_vec();
     assert!(one.len() == 1);
 }
 
 test("lines keeps empty lines in the middle and at the end") {
-    let rows = "a\n\nb\n\n".lines();
+    let rows = "a\n\nb\n\n".lines().to_vec();
     assert!(rows.len() == 4);
     assert!(rows[1] == "");
     assert!(rows[3] == "");
 }
 
 test("lines of empty text is empty") {
-    let none = "".lines();
+    let none = "".lines().to_vec();
     assert!(none.len() == 0);
-    let blank = "\n".lines();
+    let blank = "\n".lines().to_vec();
     assert!(blank.len() == 1);
     assert!(blank[0] == "");
 }
