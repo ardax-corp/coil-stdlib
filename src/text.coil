@@ -437,6 +437,64 @@ fn line_piece(string s, int start, int end) -> string {
     return ascii_cut(s, start, end);
 }
 
+/// The lines of a text, one at a time, as [`Text::lines`] gives them.
+///
+/// Each line is a piece of the text, read where it lies; call
+/// [`Lines::to_vec`] for all of them in a vector, to index or count them.
+///
+/// # Examples
+///
+/// ```
+/// use text::{Text};
+/// # use tests::assert;
+/// let n = 0;
+/// for line in "a\nbb\n".lines() {
+///     n = n + line.len();
+/// }
+/// assert!(n == 3);
+/// ```
+class Lines {
+    s: string,
+    at: int,
+}
+
+impl Iterator for Lines {
+    type Item = string;
+    pub fn next(Lines it) -> Option<string> {
+        let s = it.s;
+        let start = it.at;
+        if start >= s.len() {
+            return Option::None;
+        }
+        let end = find_at(s, "\n", start);
+        if end < 0 {
+            end = s.len();
+        }
+        it.at = end + 1;
+        return Option::Some(line_piece(s, start, end));
+    }
+}
+
+impl Lines {
+    /// Returns the lines not yet stepped over, in order, in a vector.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use text::{Text};
+    /// # use tests::assert;
+    /// let rows = "a\r\nb\n".lines().to_vec();
+    /// assert!(rows.len() == 2 && rows[0] == "a" && rows[1] == "b");
+    /// ```
+    pub fn to_vec() -> Vec<string> {
+        let out: Vec<string> = Vec::new();
+        for line in self {
+            out.push(line);
+        }
+        return out;
+    }
+}
+
 // Byte offset of the character after the one starting at `i`, so a search
 // that steps over an empty match never lands inside a UTF-8 sequence.
 fn next_char(string s, int i) -> int {
@@ -755,7 +813,7 @@ impl Searchable for string {
 /// # use tests::assert;
 /// assert!("\t  Key = Value \r\n".trim().to_lower() == "key = value");
 /// assert!("7".pad_left(3, "0") == "007");
-/// assert!("one\ntwo\n".lines().len() == 2);
+/// assert!("one\ntwo\n".lines().to_vec().len() == 2);
 /// ```
 trait Text<T> {
     /// Returns `s` without leading and trailing ASCII whitespace (space, tab, CR, LF).
@@ -811,11 +869,12 @@ trait Text<T> {
     /// bytes or longer, or an empty `fill`, comes back unchanged.
     fn pad_right(T s, int width, string fill) -> string {}
 
-    /// Splits `s` into lines at each LF, dropping one CR before it (so CRLF works too).
+    /// Steps over the lines of `s`, split at each LF, dropping one CR before it (so CRLF works too).
     ///
     /// A final LF ends the last line rather than starting an empty one, so
     /// `"a\nb\n"` and `"a\nb"` both give two lines, and `""` gives none.
-    fn lines(T s) -> Vec<string> {}
+    /// The lines come one at a time ([`Lines`]); `.to_vec()` collects them.
+    fn lines(T s) -> Lines {}
 
     /// Returns `s` repeated `n` times; empty when `n <= 0`.
     fn repeat(T s, int n) -> string {}
@@ -962,20 +1021,8 @@ impl Text for string {
         return s + padding(s, width, fill);
     }
 
-    pub fn lines(string s) -> Vec<string> {
-        let out: Vec<string> = Vec::new();
-        let start = 0;
-        let at = find_at(s, "\n", 0);
-        while at >= 0 {
-            out.push(line_piece(s, start, at));
-            start = at + 1;
-            at = find_at(s, "\n", start);
-        }
-        // A final LF ends the last line; it does not start an empty one.
-        if start < s.len() {
-            out.push(line_piece(s, start, s.len()));
-        }
-        return out;
+    pub fn lines(string s) -> Lines {
+        return new Lines(s, 0);
     }
 
     pub fn repeat(string s, int n) -> string
