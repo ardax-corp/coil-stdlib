@@ -137,7 +137,10 @@ fn parse_int_radix(string s, int radix) -> Result<int, string> {
     if i >= b.len() {
         raise "invalid integer";
     }
+    // The loop breaks out on a bad digit or an overflow instead of
+    // returning, so the function has no exit inside a loop and inlines.
     let value = 0;
+    let failed = "";
     while i < b.len() {
         let digit = if radix == 10 {
             digit_val(b[i]) ?? -1
@@ -145,16 +148,21 @@ fn parse_int_radix(string s, int radix) -> Result<int, string> {
             hex_val(b[i]) ?? -1
         };
         if digit < 0 {
-            raise "invalid integer";
+            failed = "invalid integer";
+            break;
         }
         // Accumulated as a negative number so `INT_MIN`, whose magnitude
         // has no positive `int`, parses too. Checked before the arithmetic,
         // which traps on overflow.
         if value < (INT_MIN + digit) / radix {
-            raise "overflow";
+            failed = "overflow";
+            break;
         }
         value = value * radix - digit;
         i = i + 1;
+    }
+    if failed != "" {
+        raise failed;
     }
     if negative {
         return value;
