@@ -265,6 +265,13 @@ impl HashMap<K: Eq + Hash, V> {
         if mode > 0 {
             return map_find(self.ix, self.keys, h, k, mode);
         }
+        return self.probe_eq(k, h);
+    }
+
+    // `find_hashed` for a key the probe cannot compare itself: each
+    // candidate, compared with `==`. Apart, so `find_hashed` has no loop and
+    // inlines into `get`, `get_or` and `contains`.
+    fn probe_eq(K k, int h) -> int {
         let s = map_probe(self.ix, h, -1);
         while s >= 0 && self.keys[s] != k {
             s = map_probe(self.ix, h, s);
