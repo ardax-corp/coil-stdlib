@@ -269,3 +269,51 @@ fn div_euclid(int a, int b) -> int {
 fn hypot(float a, float b) -> float {
     return sqrt(a * a + b * b);
 }
+
+// `float32` forms of the `float` helpers: exact on a single (each result
+// is a single), as the `float` forms are on a double.
+
+/// Returns the absolute value of `x`; `-0.0` becomes `0.0`.
+fn abs(float32 x) -> float32 {
+    return abs(x as float) as float32;
+}
+
+/// Rounds `x` to the nearest whole number, halves away from zero.
+fn round(float32 x) -> float32 {
+    return round(x as float) as float32;
+}
+
+/// Returns `-1.0`, `0.0` or `1.0` by the sign of `x`; a zero keeps its sign.
+fn signum(float32 x) -> float32 {
+    return signum(x as float) as float32;
+}
+
+/// `x` with its fraction dropped (toward zero).
+fn trunc(float32 x) -> float32 {
+    return trunc(x as float) as float32;
+}
+
+/// The fraction of `x`: `x - trunc(x)`.
+fn fract(float32 x) -> float32 {
+    return fract(x as float) as float32;
+}
+
+/// Whether `x` is NaN.
+fn is_nan(float32 x) -> bool {
+    return is_nan(x as float);
+}
+
+/// Whether `x` is an infinity.
+fn is_infinite(float32 x) -> bool {
+    return is_infinite(x as float);
+}
+
+/// Whether `x` is neither NaN nor an infinity.
+fn is_finite(float32 x) -> bool {
+    return is_finite(x as float);
+}
+
+/// `sqrt(a * a + b * b)` without overflow, rounded to the nearest single.
+fn hypot(float32 a, float32 b) -> float32 {
+    return hypot(a as float, b as float) as float32;
+}

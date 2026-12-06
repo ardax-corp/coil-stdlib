@@ -496,9 +496,21 @@ impl DecimalDigits {
         return n;
     }
 
-    /// The double nearest the decimal: scale it into `[0.5, 1)` by powers of two,
-    /// then round its top 53 bits (or the subnormal's fewer).
+    /// The double nearest the decimal.
     pub fn to_float() -> float {
+        return self.to_binary(53, 1023);
+    }
+
+    /// The single nearest the decimal (rounded once, from the decimal).
+    pub fn to_float32() -> float32 {
+        return self.to_binary(24, 127) as float32;
+    }
+
+    /// The binary float of `bits` significand bits and largest exponent
+    /// `emax` nearest the decimal, as the double that holds it exactly:
+    /// scale it into `[0.5, 1)` by powers of two, then round its top `bits`
+    /// bits (or the subnormal's fewer).
+    fn to_binary(int bits, int emax) -> float {
         if self.d.len() == 0 || self.dp < 0 - 330 {
             return 0.0;
         }
@@ -529,28 +541,29 @@ impl DecimalDigits {
         }
         // Now the decimal is in [0.5, 1): the value is `self * 2^exp`, `2 * self` in [1, 2).
         exp = exp - 1;
-        if exp < 0 - 1022 {
-            // Subnormal: fewer bits of mantissself.
-            let n = 0 - 1022 - exp;
+        let emin = 1 - emax;
+        if exp < emin {
+            // Subnormal: fewer bits of mantissa.
+            let n = emin - exp;
             self.shift(0 - n);
             exp = exp + n;
         }
-        if exp > 1023 {
+        if exp > emax {
             return infinity;
         }
-        self.shift(53);
+        self.shift(bits);
         let mant = self.rounded_integer();
-        if mant == (1 << 53) {
+        if mant == (1 << bits) {
             mant = mant >> 1;
             exp = exp + 1;
-            if exp > 1023 {
+            if exp > emax {
                 return infinity;
             }
         }
-        if (mant & (1 << 52)) == 0 {
-            return (mant as float) * __pow2(0 - 1074);
+        if (mant & (1 << (bits - 1))) == 0 {
+            return (mant as float) * __pow2(emin - (bits - 1));
         }
-        return (mant as float) * __pow2(exp - 52);
+        return (mant as float) * __pow2(exp - (bits - 1));
     }
 }
 
@@ -577,6 +590,33 @@ impl DecimalDigits {
 /// assert!(parse_float("abc").is_err());
 /// ```
 fn parse_float(string s) -> Result<float, string> {
+    return __parse_decimal(s, false);
+}
+
+/// Parses a decimal float such as `"3.5"`, `"-0.25"`, `"1e3"` or `"42"` as a
+/// `float32`: the single nearest the text, halfway cases to even, rounded
+/// once from the decimal (never through a double), so it agrees with C
+/// `strtof`. Text past the largest single gives infinity.
+///
+/// # Errors
+///
+/// `Err("invalid float")` when `s` is not a number.
+/// # Examples
+///
+/// ```
+/// use conv::{parse_float32};
+/// # use tests::assert;
+/// assert!((parse_float32("0.1").ok() ?? 0.0) == (0.1 as float32));
+/// assert!((parse_float32("1e39").ok() ?? 0.0).show() == "inf");
+/// assert!(parse_float32("abc").is_err());
+/// ```
+fn parse_float32(string s) -> Result<float32, string> {
+    return (__parse_decimal(s, true)?) as float32;
+}
+
+/// The value of decimal text `s`: the nearest double, or (`single`) the
+/// nearest single as the double that holds it.
+fn __parse_decimal(string s, bool single) -> Result<float, string> {
     let b = s;
     if b.len() == 0 {
         raise "invalid float";
@@ -670,6 +710,13 @@ fn parse_float(string s) -> Result<float, string> {
 
     let magnitude = if nd == 0 {
         0.0
+    } else if single {
+        let digits = if nd <= 18 {
+            DecimalDigits::of_int(m, nd, dp)
+        } else {
+            DecimalDigits::read(to_bytes(s), start, end, dp)
+        };
+        digits.to_float32() as float
     } else {
         match __exact_float(m, nd, dp) {
             Option::Some(x) => x,

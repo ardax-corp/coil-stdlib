@@ -1925,3 +1925,112 @@ fn tanh(float x) -> float {
     }
     return t;
 }
+
+// `float32` forms: each runs the `float` function on the single widened
+// (exactly) to a double and rounds the result once to the nearest single.
+// `floor`, `ceil` and `sqrt` are exact as for `float`; the others stay
+// within 1 ulp of the single result.
+
+/// `floor` of a `float32`, rounded to the nearest single.
+fn floor(float32 x) -> float32 {
+    return floor(x as float) as float32;
+}
+
+/// `ceil` of a `float32`, rounded to the nearest single.
+fn ceil(float32 x) -> float32 {
+    return ceil(x as float) as float32;
+}
+
+/// `sqrt` of a `float32`, rounded to the nearest single.
+///
+/// # Examples
+///
+/// ```
+/// use math::{sqrt};
+/// # use tests::assert;
+/// let x: float32 = 2.0;
+/// assert!(sqrt(x).show() == "1.4142135");
+/// ```
+fn sqrt(float32 x) -> float32 {
+    return sqrt(x as float) as float32;
+}
+
+/// `cbrt` of a `float32`, rounded to the nearest single.
+fn cbrt(float32 x) -> float32 {
+    return cbrt(x as float) as float32;
+}
+
+/// `exp` of a `float32`, rounded to the nearest single.
+fn exp(float32 x) -> float32 {
+    return exp(x as float) as float32;
+}
+
+/// `expm1` of a `float32`, rounded to the nearest single.
+fn expm1(float32 x) -> float32 {
+    return expm1(x as float) as float32;
+}
+
+/// `ln` of a `float32`, rounded to the nearest single.
+fn ln(float32 x) -> float32 {
+    return ln(x as float) as float32;
+}
+
+/// `log2` of a `float32`, rounded to the nearest single.
+fn log2(float32 x) -> float32 {
+    return log2(x as float) as float32;
+}
+
+/// `log10` of a `float32`, rounded to the nearest single.
+fn log10(float32 x) -> float32 {
+    return log10(x as float) as float32;
+}
+
+/// `sin` of a `float32`, rounded to the nearest single.
+fn sin(float32 x) -> float32 {
+    return sin(x as float) as float32;
+}
+
+/// `cos` of a `float32`, rounded to the nearest single.
+fn cos(float32 x) -> float32 {
+    return cos(x as float) as float32;
+}
+
+/// `tan` of a `float32`, rounded to the nearest single.
+fn tan(float32 x) -> float32 {
+    return tan(x as float) as float32;
+}
+
+/// `atan` of a `float32`, rounded to the nearest single.
+fn atan(float32 x) -> float32 {
+    return atan(x as float) as float32;
+}
+
+/// `asin` of a `float32`, rounded to the nearest single.
+fn asin(float32 x) -> float32 {
+    return asin(x as float) as float32;
+}
+
+/// `acos` of a `float32`, rounded to the nearest single.
+fn acos(float32 x) -> float32 {
+    return acos(x as float) as float32;
+}
+
+/// `sinh` of a `float32`, rounded to the nearest single.
+fn sinh(float32 x) -> float32 {
+    return sinh(x as float) as float32;
+}
+
+/// `cosh` of a `float32`, rounded to the nearest single.
+fn cosh(float32 x) -> float32 {
+    return cosh(x as float) as float32;
+}
+
+/// `tanh` of a `float32`, rounded to the nearest single.
+fn tanh(float32 x) -> float32 {
+    return tanh(x as float) as float32;
+}
+
+/// `atan2` of two `float32`, rounded to the nearest single.
+fn atan2(float32 y, float32 x) -> float32 {
+    return atan2(y as float, x as float) as float32;
+}

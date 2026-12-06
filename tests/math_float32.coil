@@ -1,0 +1,57 @@
+// The `float32` forms of `math` and `num`: each is the `float` function
+// rounded once to a single, so its result reads back as that single.
+use tests::assert;
+use math::{sin, cos, sqrt, floor, ceil, exp, ln, atan2, cbrt, tanh};
+use num::{abs, round, signum, trunc, fract, is_nan, is_finite, hypot};
+use conv::parse_float32;
+
+test("math on float32 rounds the float result once") {
+    let x: float32 = 2.0;
+    assert!(sqrt(x).show() == "1.4142135");
+    assert!(sqrt(x) == (sqrt(2.0) as float32));
+    let y: float32 = 0.5;
+    assert!(sin(y) == (sin(0.5 as float32 as float) as float32));
+    assert!(cos(y).show() == "0.87758255");
+    assert!(exp(y).show() == "1.6487212");
+    assert!(ln(x).show() == "0.6931472");
+    assert!(cbrt(x).show() == "1.2599211");
+    assert!(tanh(y).show() == "0.46211717");
+    let one: float32 = 1.0;
+    assert!(atan2(one, one).show() == "0.7853982");
+    let f: float32 = -2.5;
+    assert!(floor(f) == -3.0);
+    assert!(ceil(f) == -2.0);
+}
+
+test("num helpers keep float32") {
+    let x: float32 = -2.5;
+    assert!(abs(x) == 2.5);
+    assert!(round(x) == -3.0);
+    assert!(signum(x) == -1.0);
+    assert!(trunc(x) == -2.0);
+    let y: float32 = 1.75;
+    assert!(fract(y) == 0.75);
+    let a: float32 = 3.0;
+    let b: float32 = 4.0;
+    assert!(hypot(a, b) == 5.0);
+    let zero: float32 = 0.0;
+    assert!(is_nan(zero / zero));
+    assert!(!is_finite(one_over(zero)));
+}
+
+fn one_over(float32 x) -> float32 {
+    return 1.0 / x;
+}
+
+test("parse_float32 rounds the decimal once to a single") {
+    assert!((parse_float32("0.1").ok() ?? 0.0) == (0.1 as float32));
+    assert!((parse_float32("-2.5e-3").ok() ?? 0.0).show() == "-0.0025");
+    assert!((parse_float32("3.4028235e38").ok() ?? 0.0).show() == "3.4028235e38");
+    assert!(is_finite(parse_float32("1e39").ok() ?? 0.0) == false);
+    // Just past the halfway point 1 + 2^-24: through a double it lands on
+    // the halfway point and rounds to even (1.0); from the decimal it rounds up.
+    assert!((parse_float32("1.00000005960464477550604566").ok() ?? 0.0) == (1.0000001 as float32));
+    // A subnormal single.
+    assert!((parse_float32("1e-45").ok() ?? 0.0) > (0.0 as float32));
+    assert!(parse_float32("1.2.3").is_err());
+}
