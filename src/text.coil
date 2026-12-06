@@ -498,7 +498,9 @@ impl Iterator for Lines {
         }
         let end = find_at(s, "\n", start);
         if end < 0 {
-            end = s.len();
+            // The last piece has no LF after it: a CR at its end stays.
+            it.at = s.len();
+            return Option::Some(ascii_piece(s, start, s.len()));
         }
         it.at = end + 1;
         return Option::Some(line_piece(s, start, end));
