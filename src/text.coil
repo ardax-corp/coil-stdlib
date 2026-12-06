@@ -261,7 +261,11 @@ fn alternating(int c, bool up) -> int {
         r = paired_upper(r, 313, 328);
         r = paired_upper(r, 330, 375);
         r = paired_upper(r, 377, 382);
+        r = paired_upper(r, 880, 883);
+        r = paired_upper(r, 886, 887);
         r = paired_upper(r, 984, 1007);
+        r = paired_upper(r, 1015, 1016);
+        r = paired_upper(r, 1018, 1019);
         r = paired_upper(r, 1120, 1153);
         r = paired_upper(r, 1162, 1215);
         r = paired_upper(r, 1217, 1230);
@@ -274,7 +278,11 @@ fn alternating(int c, bool up) -> int {
         r = paired_lower(r, 313, 328);
         r = paired_lower(r, 330, 375);
         r = paired_lower(r, 377, 382);
+        r = paired_lower(r, 880, 883);
+        r = paired_lower(r, 886, 887);
         r = paired_lower(r, 984, 1007);
+        r = paired_lower(r, 1015, 1016);
+        r = paired_lower(r, 1018, 1019);
         r = paired_lower(r, 1120, 1153);
         r = paired_lower(r, 1162, 1215);
         r = paired_lower(r, 1217, 1230);
@@ -332,6 +340,21 @@ fn lower_cp(int c) -> int {
     // Armenian: Ա..Ֆ.
     if c >= 1329 && c <= 1366 {
         return c + 48;
+    }
+    if c == 7838 {
+        return 223;
+    }
+    if c == 1012 {
+        return 952;
+    }
+    if c == 975 {
+        return 983;
+    }
+    if c == 1017 {
+        return 1010;
+    }
+    if c >= 1021 && c <= 1023 {
+        return c - 130;
     }
     return alternating(c, false);
 }
@@ -392,6 +415,15 @@ fn upper_cp(int c) -> int {
     // Armenian: ա..ֆ.
     if c >= 1377 && c <= 1414 {
         return c - 48;
+    }
+    if c == 983 {
+        return 975;
+    }
+    if c == 1010 {
+        return 1017;
+    }
+    if c >= 891 && c <= 893 {
+        return c + 130;
     }
     return alternating(c, true);
 }
