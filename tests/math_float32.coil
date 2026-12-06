@@ -3,6 +3,7 @@
 use tests::assert;
 use math::{sin, cos, sqrt, floor, ceil, exp, ln, atan2, cbrt, tanh};
 use num::{abs, round, signum, trunc, fract, is_nan, is_finite, hypot};
+use conv::parse_float32;
 
 test("math on float32 rounds the float result once") {
     let x: float32 = 2.0;
@@ -40,4 +41,17 @@ test("num helpers keep float32") {
 
 fn one_over(float32 x) -> float32 {
     return 1.0 / x;
+}
+
+test("parse_float32 rounds the decimal once to a single") {
+    assert!((parse_float32("0.1").ok() ?? 0.0) == (0.1 as float32));
+    assert!((parse_float32("-2.5e-3").ok() ?? 0.0).show() == "-0.0025");
+    assert!((parse_float32("3.4028235e38").ok() ?? 0.0).show() == "3.4028235e38");
+    assert!(is_finite(parse_float32("1e39").ok() ?? 0.0) == false);
+    // Just past the halfway point 1 + 2^-24: through a double it lands on
+    // the halfway point and rounds to even (1.0); from the decimal it rounds up.
+    assert!((parse_float32("1.00000005960464477550604566").ok() ?? 0.0) == (1.0000001 as float32));
+    // A subnormal single.
+    assert!((parse_float32("1e-45").ok() ?? 0.0) > (0.0 as float32));
+    assert!(parse_float32("1.2.3").is_err());
 }
