@@ -49,3 +49,11 @@ test("case mapping covers Latin, Greek and Cyrillic") {
 test("case mapping leaves scripts without case alone") {
     assert!("\u{65e5}\u{672c} 42 \u{1f600}".to_upper() == "\u{65e5}\u{672c} 42 \u{1f600}");
 }
+
+test("case mapping covers the rarer Greek, Coptic and Latin Additional letters") {
+    assert!("\u{1e9e}\u{3f4}\u{3cf}\u{3f9}\u{3fd}\u{3fe}\u{3ff}".to_lower() == "\u{df}\u{3b8}\u{3d7}\u{3f2}\u{37b}\u{37c}\u{37d}");
+    assert!("\u{370}\u{372}\u{376}\u{3f7}\u{3fa}".to_lower() == "\u{371}\u{373}\u{377}\u{3f8}\u{3fb}");
+    assert!("\u{3d7}\u{3f2}\u{37b}\u{37c}\u{37d}".to_upper() == "\u{3cf}\u{3f9}\u{3fd}\u{3fe}\u{3ff}");
+    assert!("\u{371}\u{373}\u{377}\u{3f8}\u{3fb}".to_upper() == "\u{370}\u{372}\u{376}\u{3f7}\u{3fa}");
+    assert!("\u{df}".to_upper() == "\u{df}");
+}
