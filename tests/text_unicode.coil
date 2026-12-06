@@ -66,3 +66,12 @@ test("case mapping covers the rarer Greek, Coptic and Latin Additional letters")
     );
     assert!("\u{df}".to_upper() == "\u{df}");
 }
+
+test("lines drops a CR only when an LF follows it") {
+    let a = "a\r".lines().to_vec();
+    assert!(a.len() == 1 && a[0].len() == 2);
+    let b = "a\rb\r".lines().to_vec();
+    assert!(b.len() == 1 && b[0].len() == 4);
+    let c = "a\r\nb\r".lines().to_vec();
+    assert!(c.len() == 2 && c[0] == "a" && c[1].len() == 2);
+}
