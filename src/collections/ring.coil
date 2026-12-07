@@ -1,0 +1,134 @@
+// Lock-free single-producer, single-consumer ring over thread::SharedBuffer.
+
+use thread::{Atomic, BufferElement, SharedBuffer};
+
+/// A fixed-size queue that one thread writes and another reads without a
+/// lock, a wait or an allocation: the hand-off between a game thread and a
+/// realtime audio callback, say.
+///
+/// Values are `int`, `float` or `byte` (`thread::BufferElement`). One
+/// thread may push and one other thread may pop at the same time; two
+/// pushers or two poppers need a lock of their own. `push` fails when the
+/// ring is full and `pop` returns `None` when it is empty: neither waits.
+/// The buffer is made once, by `Ring::new`, and shared by every copy of the
+/// handle (a static read from a callback, a value passed to `spawn`).
+///
+/// # Examples
+///
+/// ```
+/// use collections::ring::Ring;
+/// # use tests::assert;
+/// let r: Ring<float> = Ring::new(4);
+/// assert!(r.push(0.5));
+/// assert!(r.push(0.25));
+/// assert!(r.len() == 2);
+/// assert!((r.pop() ?? 0.0) == 0.5);
+/// assert!((r.pop() ?? 0.0) == 0.25);
+/// assert!(r.pop().is_none());
+/// ```
+class Ring<T: BufferElement> {
+    buf: SharedBuffer<T>,
+    // Count of values ever pushed; only the producer writes it.
+    head: Atomic,
+    // Count of values ever popped; only the consumer writes it.
+    tail: Atomic,
+    cap: int,
+}
+
+impl Ring<T: BufferElement> {
+    /// An empty ring that holds up to `capacity` values (at least 1).
+    pub static fn new(int capacity) -> Ring<T> {
+        let cap = capacity;
+        if cap < 1 {
+            cap = 1;
+        }
+        let buf: SharedBuffer<T> = SharedBuffer::new(cap);
+        return new Ring(buf, Atomic::new(0), Atomic::new(0), cap);
+    }
+
+    /// How many values the ring holds when full.
+    pub fn capacity() -> int {
+        return self.cap;
+    }
+
+    /// How many values are waiting. Another thread may change it at once.
+    pub fn len() -> int {
+        return self.head.load() - self.tail.load();
+    }
+
+    /// Whether no value is waiting.
+    pub fn is_empty() -> bool {
+        return self.len() == 0;
+    }
+
+    /// Room for how many more values.
+    pub fn room() -> int {
+        return self.cap - self.len();
+    }
+
+    /// Add `value` at the back; `false`, and nothing added, when full.
+    /// Call from the producer thread only.
+    pub fn push(T value) -> bool {
+        let h = self.head.load();
+        if h - self.tail.load() >= self.cap {
+            return false;
+        }
+        self.buf.set(h % self.cap, value);
+        // The store publishes the value: the consumer reads `head` first.
+        self.head.store(h + 1);
+        return true;
+    }
+
+    /// Take the value at the front, or `None` when empty. Call from the
+    /// consumer thread only.
+    pub fn pop() -> Option<T> {
+        let t = self.tail.load();
+        if self.head.load() == t {
+            return Option::None;
+        }
+        let value = self.buf.get(t % self.cap);
+        // The store frees the slot: the producer reads `tail` first.
+        self.tail.store(t + 1);
+        return Option::Some(value);
+    }
+
+    /// Push values of `src` from `from` on until it ends or the ring is
+    /// full; how many were pushed. Producer thread only.
+    pub fn push_from(Vec<T> src, int from) -> int {
+        let h = self.head.load();
+        let n = self.cap - (h - self.tail.load());
+        if src.len() - from < n {
+            n = src.len() - from;
+        }
+        if n <= 0 {
+            return 0;
+        }
+        let i = 0;
+        while i < n {
+            self.buf.set((h + i) % self.cap, src[from + i]);
+            i += 1;
+        }
+        self.head.store(h + n);
+        return n;
+    }
+
+    /// Pop up to `n` values into `dst` from index `at` on (which must hold
+    /// them); how many were popped. Consumer thread only.
+    pub fn pop_into(SharedBuffer<T> dst, int at, int n) -> int {
+        let t = self.tail.load();
+        let k = self.head.load() - t;
+        if n < k {
+            k = n;
+        }
+        if k <= 0 {
+            return 0;
+        }
+        let i = 0;
+        while i < k {
+            dst.set(at + i, self.buf.get((t + i) % self.cap));
+            i += 1;
+        }
+        self.tail.store(t + k);
+        return k;
+    }
+}

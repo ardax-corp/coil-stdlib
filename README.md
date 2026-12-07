@@ -25,7 +25,7 @@ Virtual-module host primitives (`io::read`) stay as free fns.
 coil.toml
 src/ascii.coil          # use ascii::…
 src/cell.coil           # use cell::{Ref}
-src/collections/      # map, set, list, deque, bitset, tree, vec
+src/collections/      # map, set, list, deque, ring, bitset, tree, vec
 src/math.coil           # use math::{sin, sqrt, …} — float math in Coil
 src/path.coil           # use path::{Path, …}
 tests/                # coil test
