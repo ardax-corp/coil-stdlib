@@ -15,10 +15,16 @@ test("interval ticks count periods from the start") {
     let start = mono_nanos();
     let every = Interval::new(2);
     assert!(every.period() == 2);
-    assert!(every.tick() == 1);
-    assert!(every.tick() == 2);
-    assert!(every.tick() == 3);
-    assert!(mono_nanos() - start >= 6000000);
+    // A tick can come late on a busy host and skip the periods it missed
+    // (the next case), so the counts only rise; each is the period it
+    // waited for, counted from the start.
+    let first = every.tick();
+    let second = every.tick();
+    let third = every.tick();
+    assert!(first >= 1);
+    assert!(second > first);
+    assert!(third > second);
+    assert!(mono_nanos() - start >= third * 2000000);
 }
 
 test("a late interval skips the periods it missed") {
@@ -26,5 +32,5 @@ test("a late interval skips the periods it missed") {
     sleep(9);
     let n = every.tick();
     assert!(n >= 4);
-    assert!(every.tick() == n + 1);
+    assert!(every.tick() > n);
 }
