@@ -37,6 +37,7 @@ package (`use json::{Json, JsonValue, JsonError};`). There is no in-tree
 | `collections::set` | `use collections::set::{HashSet};` | Unique-value set backed by `HashMap<T, bool>` |
 | `collections::list` | `use collections::list::{List};` | Mutable deque (singly-linked); `peek_*` / `pop_*` → `Option` |
 | `collections::deque` | `use collections::deque::{VecDeque};` | Ring-buffer deque over growable `Vec`; O(1) push/pop at both ends |
+| `collections::ring` | `use collections::ring::{Ring};` | Fixed-size lock-free queue for one producer and one consumer thread (`int`, `float`, `byte`); `push` → `bool`, `pop` → `Option`, never waits or allocates |
 | `collections::bitset` | `use collections::bitset::{BitSet};` | Dense bit set of non-negative `int` indices; 63 bits per `int` word |
 | `collections::tree` | `use collections::tree::{TreeMap};` | Mutable BST map over `Ord`+`Eq`; remove / min / max / iter |
 | `math` | `use math::{sin, cos, sqrt, exp, ln, atan2, …};` | IEEE-754 double functions in pure Coil (ports of FreeBSD msun / musl, ARM optimized-routines `exp`, CORE-MATH `cbrt`). `sqrt`, `floor`, `ceil` and `cbrt` are correctly rounded; the rest stay within 2 ulp of the host libm in `tests/math.coil`. Huge trig arguments use a Payne-Hanek reduction |

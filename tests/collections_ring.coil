@@ -1,0 +1,79 @@
+// collections::ring::Ring: order, full and empty, bulk moves, and one
+// producer thread against one consumer thread.
+use tests::assert;
+use collections::ring::Ring;
+use thread::{spawn, join, SharedBuffer};
+
+test("push and pop keep order, and wrap around") {
+    let r: Ring<int> = Ring::new(3);
+    assert!(r.capacity() == 3 && r.is_empty());
+    let i = 0;
+    while i < 10 {
+        assert!(r.push(i));
+        assert!(r.push(i + 100));
+        assert!((r.pop() ?? -1) == i);
+        assert!((r.pop() ?? -1) == i + 100);
+        i += 1;
+    }
+    assert!(r.pop().is_none());
+}
+
+test("push fails when full and leaves the ring as it was") {
+    let r: Ring<float> = Ring::new(2);
+    assert!(r.push(1.0) && r.push(2.0));
+    assert!(!r.push(3.0));
+    assert!(r.len() == 2 && r.room() == 0);
+    assert!((r.pop() ?? 0.0) == 1.0);
+    assert!(r.push(3.0));
+    assert!((r.pop() ?? 0.0) == 2.0);
+    assert!((r.pop() ?? 0.0) == 3.0);
+}
+
+test("a capacity below one holds one value") {
+    let r: Ring<byte> = Ring::new(0);
+    assert!(r.capacity() == 1);
+    assert!(r.push(7 as byte) && !r.push(8 as byte));
+}
+
+test("push_from and pop_into move what fits") {
+    let r: Ring<int> = Ring::new(4);
+    let src: Vec<int> = [1, 2, 3, 4, 5, 6];
+    assert!(r.push_from(src, 1) == 4);
+    assert!(r.push_from(src, 5) == 0);
+    let dst: SharedBuffer<int> = SharedBuffer::new(8);
+    assert!(r.pop_into(dst, 2, 3) == 3);
+    assert!(dst.get(2) == 2 && dst.get(3) == 3 && dst.get(4) == 4);
+    assert!(r.push_from(src, 5) == 1);
+    assert!(r.pop_into(dst, 0, 8) == 2);
+    assert!(dst.get(0) == 5 && dst.get(1) == 6);
+    assert!(r.pop_into(dst, 0, 8) == 0);
+}
+
+fn produce(Ring<int> r, int n) -> int {
+    let i = 0;
+    while i < n {
+        if r.push(i) {
+            i += 1;
+        }
+    }
+    return n;
+}
+
+test("one producer thread, one consumer thread: every value once, in order") {
+    let r: Ring<int> = Ring::new(64);
+    let n = 200000;
+    let t = match spawn(fn (int k) use (r) => produce(r, k), n) {
+        Ok(t) => t,
+        Err(_) => panic "spawn failed",
+    };
+    let next = 0;
+    while next < n {
+        let v = r.pop() ?? -1;
+        if v >= 0 {
+            assert!(v == next);
+            next += 1;
+        }
+    }
+    assert!(join(t).unwrap_or(0) == n);
+    assert!(r.is_empty());
+}
