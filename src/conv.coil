@@ -124,45 +124,61 @@ fn parse_int_radix(string s, int radix) -> Result<int, string> {
     if radix != 10 && radix != 16 {
         raise "invalid radix";
     }
-    let b = s;
-    if b.len() == 0 {
-        raise "invalid integer";
-    }
+    let n = s.len();
     let i = 0;
     let negative = false;
-    if b[i] == "-" || b[i] == "+" {
-        negative = b[i] == "-";
-        i = i + 1;
+    if n > 0 {
+        let c = s[0];
+        if c == "-" || c == "+" {
+            negative = c == "-";
+            i = 1;
+        }
     }
-    if i >= b.len() {
+    if i >= n {
         raise "invalid integer";
     }
-    // The loop breaks out on a bad digit or an overflow instead of
+    // Accumulated as a negative number so `INT_MIN`, whose magnitude has no
+    // positive `int`, parses too. Up to 18 digits cannot overflow, so only
+    // longer text pays for the check before each step. `failed` is 0 (ok),
+    // 1 (bad digit) or 2 (overflow); the loops break out instead of
     // returning, so the function has no exit inside a loop and inlines.
     let value = 0;
-    let failed = "";
-    while i < b.len() {
-        let digit = if radix == 10 {
-            digit_val(b[i]) ?? -1
-        } else {
-            hex_val(b[i]) ?? -1
-        };
-        if digit < 0 {
-            failed = "invalid integer";
-            break;
+    let failed = 0;
+    if radix == 10 && n - i <= 18 {
+        while i < n {
+            let digit = (s[i] as int) - 48;
+            if digit < 0 || digit > 9 {
+                failed = 1;
+                break;
+            }
+            value = value * 10 - digit;
+            i = i + 1;
         }
-        // Accumulated as a negative number so `INT_MIN`, whose magnitude
-        // has no positive `int`, parses too. Checked before the arithmetic,
-        // which traps on overflow.
-        if value < (INT_MIN + digit) / radix {
-            failed = "overflow";
-            break;
+    } else {
+        while i < n {
+            let digit = if radix == 10 {
+                digit_val(s[i]) ?? -1
+            } else {
+                hex_val(s[i]) ?? -1
+            };
+            if digit < 0 {
+                failed = 1;
+                break;
+            }
+            // Checked before the arithmetic, which traps on overflow.
+            if value < (INT_MIN + digit) / radix {
+                failed = 2;
+                break;
+            }
+            value = value * radix - digit;
+            i = i + 1;
         }
-        value = value * radix - digit;
-        i = i + 1;
     }
-    if failed != "" {
-        raise failed;
+    if failed == 1 {
+        raise "invalid integer";
+    }
+    if failed == 2 {
+        raise "overflow";
     }
     if negative {
         return value;
@@ -617,40 +633,34 @@ fn parse_float32(string s) -> Result<float32, string> {
 /// The value of decimal text `s`: the nearest double, or (`single`) the
 /// nearest single as the double that holds it.
 fn __parse_decimal(string s, bool single) -> Result<float, string> {
-    let b = s;
-    if b.len() == 0 {
-        raise "invalid float";
-    }
-
+    let n = s.len();
     let i = 0;
     let negative = false;
-    if b[i] == "-" || b[i] == "+" {
-        negative = b[i] == "-";
-        i = i + 1;
+    if n > 0 {
+        let c = s[0];
+        if c == "-" || c == "+" {
+            negative = c == "-";
+            i = 1;
+        }
     }
-    if i >= b.len() {
+    if i >= n {
         raise "invalid float";
     }
 
     // The mantissa `0.d1 d2 ... dn * 10^dp`: `nd` significant digits (from
     // the first nonzero one, trailing zeros included) and the first 18 of
-    // them in `m`.
+    // them in `m`. `failed` is set instead of raising inside the loops, so
+    // the function has no exit inside a loop.
     let start = i;
     let nd = 0;
     let dp = 0;
     let m = 0;
     let saw_digit = false;
     let saw_dot = false;
-    while i < b.len() {
-        if b[i] == "." {
-            if saw_dot {
-                break;
-            }
-            saw_dot = true;
-            dp = nd;
-        } else if is_digit(b[i]) {
+    while i < n {
+        let digit = (s[i] as int) - 48;
+        if digit >= 0 && digit <= 9 {
             saw_digit = true;
-            let digit = digit_val(b[i]) ?? 0;
             if digit == 0 && nd == 0 {
                 dp = dp - 1;
             } else {
@@ -659,43 +669,48 @@ fn __parse_decimal(string s, bool single) -> Result<float, string> {
                 }
                 nd = nd + 1;
             }
+        } else if digit == -2 && !saw_dot {
+            // "." is 46.
+            saw_dot = true;
+            dp = nd;
         } else {
             break;
         }
         i = i + 1;
     }
-    if !saw_digit {
-        raise "invalid float";
-    }
+    let failed = !saw_digit;
     if !saw_dot {
         dp = nd;
     }
     let end = i;
 
-    if i < b.len() {
-        if b[i] == "e" || b[i] == "E" {
+    if !failed && i < n {
+        let c = s[i];
+        if c == "e" || c == "E" {
             i = i + 1;
             let exp_negative = false;
-            if i < b.len() {
-                if b[i] == "-" || b[i] == "+" {
-                    exp_negative = b[i] == "-";
+            if i < n {
+                let sign = s[i];
+                if sign == "-" || sign == "+" {
+                    exp_negative = sign == "-";
                     i = i + 1;
                 }
             }
             let exponent_start = i;
             let exponent = 0;
-            while i < b.len() {
-                if is_digit(b[i]) == false {
+            while i < n {
+                let digit = (s[i] as int) - 48;
+                if digit < 0 || digit > 9 {
                     break;
                 }
                 // Past any double's range either way; stop before overflow.
                 if exponent < 100000 {
-                    exponent = exponent * 10 + (digit_val(b[i]) ?? 0);
+                    exponent = exponent * 10 + digit;
                 }
                 i = i + 1;
             }
             if i == exponent_start {
-                raise "invalid float";
+                failed = true;
             }
             dp = if exp_negative {
                 dp - exponent
@@ -704,7 +719,7 @@ fn __parse_decimal(string s, bool single) -> Result<float, string> {
             };
         }
     }
-    if i != b.len() {
+    if failed || i != n {
         raise "invalid float";
     }
 
