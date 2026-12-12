@@ -13,11 +13,7 @@
 // (coil-lang#1076); the `*_shl` / `*_shr` methods take any count. Within
 // range, shifts and bit ops never trap.
 
-use prelude::num::wrapping_add as num_wrapping_add;
-use prelude::num::wrapping_sub as num_wrapping_sub;
-use prelude::num::wrapping_mul as num_wrapping_mul;
-use prelude::num::wrapping_neg as num_wrapping_neg;
-use prelude::num::mul_fits as num_mul_fits;
+use prelude::num::{wrapping_add as num_wrapping_add, wrapping_sub as num_wrapping_sub, wrapping_mul as num_wrapping_mul, wrapping_neg as num_wrapping_neg, mul_fits as num_mul_fits};
 
 // The largest `int`, `9223372036854775807`.
 const INT_MAX = 9223372036854775807;
