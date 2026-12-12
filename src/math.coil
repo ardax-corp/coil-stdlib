@@ -7,6 +7,9 @@
 //
 // `sqrt`, `floor` and `ceil` are exact (correctly rounded); `cbrt` is
 // correctly rounded; the rest stay within 1 ulp like the C originals.
+// `sqrt` is the hardware instruction, through `prelude::num`.
+
+use prelude::num::sqrt as hw_sqrt;
 
 // 2^n.
 
@@ -708,56 +711,7 @@ fn ceil(float x) -> float {
 /// assert!(sqrt(-1.0) != sqrt(-1.0));
 /// ```
 fn sqrt(float x) -> float {
-    if x <= 0.0 {
-        if x == 0.0 {
-            return x;
-        }
-        return (x - x) / (x - x);
-    }
-    if !(x - x == 0.0) {
-        return x;
-    }
-    let v = x;
-    let e = 0;
-    if v < MIN_NORMAL {
-        v = v * TWO54;
-        e = -54;
-    }
-    let k = exponent_of(v);
-    if (k & 1) != 0 {
-        k = k - 1;
-    }
-    // sqrt(x) = sqrt(m) * 2^((k + e) / 2) with m in [1, 4).
-    let m = v * pow2(0 - k);
-    let y = 0.0;
-    if m < 2.0 {
-        y = 0.41421356 * m + 0.594673;
-    } else {
-        y = 0.29289322 * m + 0.840995;
-    }
-    y = 0.5 * (y + m / y);
-    y = 0.5 * (y + m / y);
-    y = 0.5 * (y + m / y);
-    // y is within an ulp of sqrt(m); settle the rounding in integers. With
-    // Y = y * 2^52 and N = m * 2^104, Y is the nearest integer to sqrt(N)
-    // exactly when -Y <= Y^2 - N < Y.
-    let big_y = (y * TWO52) as int;
-    let mm = (m * TWO52) as int;
-    while true {
-        let a = big_y >> 26;
-        let b = big_y & 67108863;
-        let ab2 = 2 * a * b;
-        let hi = a * a - mm + (ab2 >> 26);
-        let t = hi * 4503599627370496 + (ab2 & 67108863) * 67108864 + b * b;
-        if t >= big_y {
-            big_y = big_y - 1;
-        } else if t < 0 - big_y {
-            big_y = big_y + 1;
-        } else {
-            break;
-        }
-    }
-    return (big_y as float) * pow2(k / 2 + e / 2 - 52);
+    return hw_sqrt(x);
 }
 
 /// Returns the cube root of `x`, correctly rounded; negative `x` gives a negative root.
