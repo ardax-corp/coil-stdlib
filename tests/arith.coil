@@ -80,6 +80,15 @@ test("wrapping mul") {
     assert!(1099511628211.wrapping_mul(neg(3750763034362895579)) == neg(5808590958014384161));
 }
 
+test("wrapping div and rem") {
+    assert!(7.wrapping_div(2) == 3);
+    assert!(neg(7).wrapping_div(2) == neg(3));
+    assert!(INT_MIN.wrapping_div(neg(1)) == INT_MIN);
+    assert!(INT_MAX.wrapping_div(neg(1)) == neg(INT_MAX));
+    assert!(neg(7).wrapping_rem(2) == neg(1));
+    assert!(INT_MIN.wrapping_rem(neg(1)) == 0);
+}
+
 test("saturating") {
     assert!(INT_MAX.saturating_add(1) == INT_MAX);
     assert!(INT_MIN.saturating_add(neg(1)) == INT_MIN);

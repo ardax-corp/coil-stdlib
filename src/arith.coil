@@ -6,10 +6,14 @@
 // - `Saturating`: clamped to `INT_MIN` / `INT_MAX`.
 // - `Overflowing`: the wrapped result and whether it wrapped.
 //
-// All of it is plain Coil: every check runs before the operation, and no
+// The wrapping operations and the multiply overflow check are
+// `prelude::num`'s, one instruction each in native code (coil-lang#3275);
+// the rest is plain Coil: every check runs before the operation, and no
 // intermediate result overflows. A shift count outside `0..=63` traps
 // (coil-lang#1076); the `*_shl` / `*_shr` methods take any count. Within
 // range, shifts and bit ops never trap.
+
+use prelude::num::{wrapping_add as num_wrapping_add, wrapping_sub as num_wrapping_sub, wrapping_mul as num_wrapping_mul, wrapping_neg as num_wrapping_neg, mul_fits as num_mul_fits};
 
 // The largest `int`, `9223372036854775807`.
 const INT_MAX = 9223372036854775807;
@@ -81,6 +85,13 @@ trait Wrapping<S> {
 
     /// `a * b` modulo 2^64.
     fn wrapping_mul(S a, S b) -> S {}
+
+    /// `a / b` truncated, modulo 2^64: `INT_MIN / -1` is `INT_MIN`.
+    /// Panics with `division by zero` when `b == 0`, like `/`.
+    fn wrapping_div(S a, S b) -> S {}
+
+    /// `a % b`: `INT_MIN % -1` is `0`, as for `%`. Panics when `b == 0`.
+    fn wrapping_rem(S a, S b) -> S {}
 
     /// `-a` modulo 2^64 (`INT_MIN` stays `INT_MIN`).
     fn wrapping_neg(S a) -> S {}
@@ -177,64 +188,23 @@ fn sub_fits(int a, int b) -> bool {
 }
 
 fn mul_fits(int a, int b) -> bool {
-    if a == 0 || b == 0 {
-        return true;
-    }
-    if a > 0 {
-        if b > 0 {
-            return a <= INT_MAX / b;
-        }
-        return b >= INT_MIN / a;
-    }
-    if b > 0 {
-        return a >= INT_MIN / b;
-    }
-    return b >= INT_MAX / a;
-}
-
-// `a + b` when it overflows: both operands have its sign, so moving each
-// by 2^63 toward zero first keeps every step in range.
-fn add_wrapped(int a, int b) -> int {
-    if b > 0 {
-        return (a + INT_MIN) + (b + INT_MIN);
-    }
-    return (a - INT_MIN) + (b - INT_MIN);
+    return num_mul_fits(a, b);
 }
 
 fn wrap_add(int a, int b) -> int {
-    if add_fits(a, b) {
-        return a + b;
-    }
-    return add_wrapped(a, b);
+    return num_wrapping_add(a, b);
 }
 
 fn wrap_neg(int a) -> int {
-    if a == INT_MIN {
-        return INT_MIN;
-    }
-    return 0 - a;
+    return num_wrapping_neg(a);
 }
 
 fn wrap_sub(int a, int b) -> int {
-    // `-INT_MIN` wraps to `INT_MIN`, and `a - INT_MIN == a + INT_MIN` mod 2^64.
-    return wrap_add(a, wrap_neg(b));
+    return num_wrapping_sub(a, b);
 }
 
-// The product modulo 2^64 from 32-bit halves `a = ah * 2^32 + al` (`al`
-// unsigned, `ah` signed): `al * bl + (ah * bl + al * bh) * 2^32`. Each
-// partial product fits; the left shifts drop exactly the bits past 2^64.
 fn wrap_mul(int a, int b) -> int {
-    if mul_fits(a, b) {
-        return a * b;
-    }
-    let al = a & 4294967295;
-    let ah = a >> 32;
-    let bl = b & 4294967295;
-    let bh = b >> 32;
-    // `al * bl` can reach 2^64, so split `bl` once more into 16-bit halves.
-    let lo = wrap_add((al * (bl >> 16)) << 16, al * (bl & 65535));
-    let mid = wrap_add(ah * bl, al * bh) << 32;
-    return wrap_add(lo, mid);
+    return num_wrapping_mul(a, b);
 }
 
 // `a ** exp` modulo 2^64 by square-and-multiply, and whether any step
@@ -353,6 +323,17 @@ impl Wrapping for int {
 
     pub fn wrapping_mul(int a, int b) -> int {
         return wrap_mul(a, b);
+    }
+
+    pub fn wrapping_div(int a, int b) -> int {
+        if b == -1 {
+            return wrap_neg(a);
+        }
+        return a / b;
+    }
+
+    pub fn wrapping_rem(int a, int b) -> int {
+        return a % b;
     }
 
     pub fn wrapping_neg(int a) -> int {
