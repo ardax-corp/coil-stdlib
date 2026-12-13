@@ -711,6 +711,13 @@ comptime if target::os() == "linux" {
         if !__wanted(w, path) {
             return;
         }
+        // A watched root itself: its children report their own changes
+        // (and FSEvents can replay the root's creation right after start).
+        for r in w.__roots {
+            if path == r {
+                return;
+            }
+        }
         let exists = match metadata(path) {
             Result::Ok(_) => true,
             Result::Err(_) => false,
