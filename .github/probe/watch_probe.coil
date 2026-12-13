@@ -1,0 +1,25 @@
+use io::sync::{println};
+use io::watch::Watcher;
+use io::fs::{create_dir_all, remove_dir_all};
+use io::file::{write_text};
+
+fn main() {
+    create_dir_all("probe-dir")?;
+    println("new")?;
+    let w = Watcher::new()?;
+    println("add")?;
+    w.add("probe-dir", true)?;
+    println("roots " + w.roots()[0])?;
+    let idle = w.next(300)?;
+    println("idle events " + idle.len().show())?;
+    write_text("probe-dir/a.txt", "x")?;
+    println("wrote")?;
+    let got = w.next(5000)?;
+    println("events " + got.len().show())?;
+    for e in got {
+        println(e.path)?;
+    }
+    w.close();
+    println("closed")?;
+    remove_dir_all("probe-dir")?;
+}

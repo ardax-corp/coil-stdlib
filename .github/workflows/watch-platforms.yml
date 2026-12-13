@@ -17,11 +17,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install coil (edge)
         uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+      - name: probe
+        timeout-minutes: 2
+        run: coil --allow-read --allow-write --allow-libc --root src .github/probe/watch_probe.coil
       - name: io::watch tests
+        timeout-minutes: 5
         run: coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil
       - name: io::watch doc tests
+        if: always()
+        timeout-minutes: 5
         run: coil test --doc-tests-only -A --allow-libc --root src src/io/watch.coil
       - name: io::watch tests (mir engine)
+        if: always()
+        timeout-minutes: 5
         run: coil test --engine mir --allow-read --allow-write --allow-libc --root src tests/io_watch.coil
 
   windows:
@@ -36,14 +44,22 @@ jobs:
           set -euo pipefail
           base=https://github.com/ardax-corp/coil-lang/releases/download/edge
           mkdir -p "$RUNNER_TEMP/coil"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/coil.zip" "$base/coil-x86_64-pc-windows-gnu.zip"
-          unzip -q "$RUNNER_TEMP/coil.zip" -d "$RUNNER_TEMP/coil"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/coil.tar.gz" "$base/coil-x86_64-pc-windows-gnu.tar.gz"
+          tar -xzf "$RUNNER_TEMP/coil.tar.gz" -C "$RUNNER_TEMP/coil"
           bin="$(dirname "$(find "$RUNNER_TEMP/coil" -iname coil.exe | head -1)")"
           echo "$bin" >> "$GITHUB_PATH"
           ls "$bin"
+      - name: probe
+        timeout-minutes: 2
+        run: coil --allow-read --allow-write --allow-libc --root src .github/probe/watch_probe.coil
       - name: io::watch tests
+        timeout-minutes: 5
         run: coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil
       - name: io::watch doc tests
+        if: always()
+        timeout-minutes: 5
         run: coil test --doc-tests-only -A --allow-libc --root src src/io/watch.coil
       - name: io::watch tests (mir engine)
+        if: always()
+        timeout-minutes: 5
         run: coil test --engine mir --allow-read --allow-write --allow-libc --root src tests/io_watch.coil

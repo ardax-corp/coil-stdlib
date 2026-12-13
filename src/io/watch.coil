@@ -517,7 +517,8 @@ comptime if target::os() == "linux" {
         fn __c_write(int32 fd, ConstBytes buf, int n) -> int;
         #[symbol("close")]
         fn __c_close(int32 fd) -> int32;
-        fn fcntl(int32 fd, int32 cmd, int arg) -> int32;
+        // Variadic in C: on Apple arm64 the third argument goes on the stack.
+        fn fcntl(int32 fd, int32 cmd, ...) -> int32;
         #[symbol("strlen")]
         fn __c_strlen(int s) -> int;
         #[symbol("memcpy")]
@@ -725,7 +726,8 @@ comptime if target::os() == "linux" {
 
     fn __os_drain(Watcher w) -> Result<unit, IoError> {
         let buf = __zeroes(65536);
-        while true {
+        // Read only while the pipe has data, so a drain never blocks.
+        while wait_fd(w.__fd, 0).is_ok() {
             let n = __c_read(w.__fd, buf, buf.len());
             if n <= 0 {
                 break;
