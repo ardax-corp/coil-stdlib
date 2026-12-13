@@ -12,6 +12,7 @@ use io::fs::rename;
 use io::file::write_text;
 use io::IoError;
 use text::Searchable;
+use string::{from_bytes, to_bytes};
 
 fn fresh(string name) -> string {
     let dir = "/tmp/coil_stdlib_watch_" + name;
@@ -37,6 +38,23 @@ fn watcher(string dir, bool recursive) -> Watcher {
 
 // Events until one for a path ending in `tail` with `change` arrives, or
 // two seconds pass.
+// Whether `path` ends with `tail` ("/a/b"), with either separator.
+fn ends(string path, string tail) -> bool {
+    let out: Vec<byte> = Vec::new();
+    for c in to_bytes(path) {
+        if c == 92 {
+            out.push(47);
+        } else {
+            out.push(c);
+        }
+    }
+    let p = match from_bytes(out) {
+        Result::Ok(s) => s,
+        Result::Err(_) => path,
+    };
+    return p.ends_with(tail);
+}
+
 fn saw(Watcher w, string tail, Change change) -> bool {
     let tries = 0;
     while tries < 20 {
@@ -45,7 +63,7 @@ fn saw(Watcher w, string tail, Change change) -> bool {
             Result::Err(e) => panic "next: " + e.show(),
         };
         for e in events {
-            if e.path.ends_with(tail) && e.change == change {
+            if ends(e.path, tail) && e.change == change {
                 return true;
             }
         }
@@ -95,8 +113,8 @@ test("a rename reports both paths") {
             if e.change == Change::Renamed ||
                e.change == Change::Removed ||
                e.change == Change::Created {
-                got_old = got_old || e.path.ends_with("/old.txt");
-                got_new = got_new || e.path.ends_with("/new.txt");
+                got_old = got_old || ends(e.path, "/old.txt");
+                got_new = got_new || ends(e.path, "/new.txt");
             }
         }
         tries = tries + 1;
@@ -132,10 +150,10 @@ test("next_batch returns a burst as one list without repeats") {
     let xs = 0;
     let ys = 0;
     for e in events {
-        if e.path.ends_with("/x") && e.change == Change::Modified {
+        if ends(e.path, "/x") && e.change == Change::Modified {
             xs = xs + 1;
         }
-        if e.path.ends_with("/y") {
+        if ends(e.path, "/y") {
             ys = ys + 1;
         }
     }
