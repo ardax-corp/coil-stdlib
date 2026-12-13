@@ -1,0 +1,160 @@
+// @flags --allow-libc
+// `io::watch::Watcher` over the system's notification API: each test uses a
+// directory of its own (tests in a file run in parallel).
+use tests::assert;
+use io::watch::Watcher;
+use io::watch::Event;
+use io::watch::Change;
+use io::fs::create_dir_all;
+use io::fs::remove_dir_all;
+use io::fs::remove_file;
+use io::fs::rename;
+use io::file::write_text;
+use io::IoError;
+use text::Searchable;
+
+fn fresh(string name) -> string {
+    let dir = "/tmp/coil_stdlib_watch_" + name;
+    let _ = remove_dir_all(dir);
+    match create_dir_all(dir) {
+        Result::Ok(_) => 0,
+        Result::Err(_) => panic "cannot make " + dir,
+    }
+    return dir;
+}
+
+fn watcher(string dir, bool recursive) -> Watcher {
+    let w = match Watcher::new() {
+        Result::Ok(w) => w,
+        Result::Err(e) => panic "no watcher: " + e.show(),
+    };
+    match w.add(dir, recursive) {
+        Result::Ok(_) => 0,
+        Result::Err(e) => panic "add: " + e.show(),
+    }
+    return w;
+}
+
+// Events until one for a path ending in `tail` with `change` arrives, or
+// two seconds pass.
+fn saw(Watcher w, string tail, Change change) -> bool {
+    let tries = 0;
+    while tries < 20 {
+        let events = match w.next(100) {
+            Result::Ok(v) => v,
+            Result::Err(e) => panic "next: " + e.show(),
+        };
+        for e in events {
+            if e.path.ends_with(tail) && e.change == change {
+                return true;
+            }
+        }
+        tries = tries + 1;
+    }
+    return false;
+}
+
+test("nothing changed: next times out with no events") {
+    let dir = fresh("quiet");
+    let w = watcher(dir, false);
+    let events = match w.next(50) {
+        Result::Ok(v) => v,
+        Result::Err(_) => panic "next",
+    };
+    assert!(events.len() == 0);
+    w.close();
+    let _ = remove_dir_all(dir);
+}
+
+test("a file made, changed and removed") {
+    let dir = fresh("file");
+    let w = watcher(dir, false);
+    let _ = write_text(dir + "/a.txt", "one");
+    assert!(saw(w, "/a.txt", Change::Created));
+    let _ = write_text(dir + "/a.txt", "two");
+    assert!(saw(w, "/a.txt", Change::Modified));
+    let _ = remove_file(dir + "/a.txt");
+    assert!(saw(w, "/a.txt", Change::Removed));
+    w.close();
+    let _ = remove_dir_all(dir);
+}
+
+test("a rename reports both paths") {
+    let dir = fresh("rename");
+    let _ = write_text(dir + "/old.txt", "x");
+    let w = watcher(dir, false);
+    let _ = rename(dir + "/old.txt", dir + "/new.txt");
+    let got_old = false;
+    let got_new = false;
+    let tries = 0;
+    while tries < 20 && !(got_old && got_new) {
+        for e in match w.next(100) {
+            Result::Ok(v) => v,
+            Result::Err(_) => panic "next",
+        } {
+            if e.change == Change::Renamed ||
+               e.change == Change::Removed ||
+               e.change == Change::Created {
+                got_old = got_old || e.path.ends_with("/old.txt");
+                got_new = got_new || e.path.ends_with("/new.txt");
+            }
+        }
+        tries = tries + 1;
+    }
+    assert!(got_old && got_new);
+    w.close();
+    let _ = remove_dir_all(dir);
+}
+
+test("recursive: a directory made later is watched too") {
+    let dir = fresh("deep");
+    let w = watcher(dir, true);
+    let _ = create_dir_all(dir + "/sub/inner");
+    assert!(saw(w, "/sub", Change::Created));
+    // Let the new directories' watches start.
+    let _ = w.next(100);
+    let _ = write_text(dir + "/sub/inner/f.coil", "x");
+    assert!(saw(w, "/sub/inner/f.coil", Change::Created));
+    w.close();
+    let _ = remove_dir_all(dir);
+}
+
+test("next_batch returns a burst as one list without repeats") {
+    let dir = fresh("batch");
+    let w = watcher(dir, false);
+    let _ = write_text(dir + "/x", "1");
+    let _ = write_text(dir + "/x", "2");
+    let _ = write_text(dir + "/y", "3");
+    let events = match w.next_batch(100) {
+        Result::Ok(v) => v,
+        Result::Err(_) => panic "batch",
+    };
+    let xs = 0;
+    let ys = 0;
+    for e in events {
+        if e.path.ends_with("/x") && e.change == Change::Modified {
+            xs = xs + 1;
+        }
+        if e.path.ends_with("/y") {
+            ys = ys + 1;
+        }
+    }
+    assert!(xs <= 1);
+    assert!(ys >= 1);
+    w.close();
+    let _ = remove_dir_all(dir);
+}
+
+test("add refuses a missing path and a file") {
+    let dir = fresh("refuse");
+    let _ = write_text(dir + "/f", "x");
+    let w = match Watcher::new() {
+        Result::Ok(w) => w,
+        Result::Err(_) => panic "no watcher",
+    };
+    assert!(w.add(dir + "/missing", false) == Result::Err(IoError::NotFound));
+    assert!(w.add(dir + "/f", false) == Result::Err(IoError::NotADirectory));
+    w.close();
+    assert!(w.add(dir, false) == Result::Err(IoError::AlreadyClosed));
+    let _ = remove_dir_all(dir);
+}
