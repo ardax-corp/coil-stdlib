@@ -1,0 +1,1056 @@
+// File-system change events from the operating system's own notification
+// API: inotify on Linux, FSEvents on macOS, ReadDirectoryChangesW on
+// Windows. Written over `extern` blocks, so a program that uses it needs
+// `--allow-libc` (and `--allow-read` for the directories it watches).
+//
+// Each system has its own backend below, chosen with `comptime if`; they
+// share the `Watcher` class and keep their state in its fields. A backend
+// waits with `io::wait_fd` / `io::wait_handle`, so a wait parks a task and
+// stops on Ctrl+C like any other io wait.
+//
+// Pointers cross as `int` addresses: every target coil builds for has
+// 64-bit pointers, and an `int` is a C `int64_t`.
+use io::IoError;
+use io::wait_fd;
+use io::wait_handle;
+use io::fs::metadata;
+use io::fs::list_dir;
+use io::fs::realpath;
+use string::{from_bytes, to_bytes};
+use ffi::types::{Bytes, ConstBytes};
+use text::Searchable;
+use target;
+
+/// What happened at an [`Event`]'s path.
+enum Change {
+    /// A file or directory appeared (created, or moved in from outside).
+    Created,
+    /// Its contents or attributes changed.
+    Modified,
+    /// It was deleted.
+    Removed,
+    /// It was renamed or moved; both the old and the new path get one.
+    Renamed,
+    /// The system dropped events (its queue overflowed, or the watched
+    /// directory itself moved): look at everything under `path` again.
+    Rescan,
+}
+
+/// One change: an absolute path and what happened there.
+///
+/// Paths start from the directory given to [`Watcher::add`], with
+/// symbolic links in it resolved (`/tmp` is `/private/tmp` on macOS).
+class Event {
+    pub path: string,
+    pub change: Change,
+}
+
+/// Watches directories for changes, with the operating system's own
+/// notification API (inotify on Linux, FSEvents on macOS,
+/// ReadDirectoryChangesW on Windows).
+///
+/// `add` a directory, then take events with `next` (one wait) or
+/// `next_batch` (a burst of changes, such as an editor's save, as one
+/// list). Inside a task a wait parks the task; outside one it blocks the
+/// thread and stops on Ctrl+C. Needs `--allow-libc` and `--allow-read`.
+/// On wasm `Watcher::new` gives `Err(IoError::Other)`: watch by polling
+/// there.
+///
+/// # Examples
+///
+/// ```no_run
+/// use io::watch::{Watcher, Change};
+/// use io::sync::{println};
+///
+/// let w = match Watcher::new() {
+///     Result::Ok(w) => w,
+///     Result::Err(_) => panic "no watcher",
+/// };
+/// let _ = w.add("src", true);
+/// let events = match w.next_batch(100) {
+///     Result::Ok(v) => v,
+///     Result::Err(_) => Vec::new(),
+/// };
+/// for e in events {
+///     let _ = println(e.path);
+/// }
+/// w.close();
+/// ```
+shared class Watcher {
+    // Linux: the inotify descriptor. macOS: the pipe's read end. Windows:
+    // the event every directory's read signals.
+    pub __fd: int,
+    // Every directory `add` was given (absolute, links resolved), and
+    // whether it is watched with its subdirectories.
+    pub __roots: Vec<string>,
+    pub __recursive: Vec<bool>,
+    // Linux: one entry per watched directory (its watch descriptor, path,
+    // and whether new subdirectories are watched too). Windows: one per
+    // root (the directory handle, and its buffer and OVERLAPPED).
+    pub __ids: Vec<int>,
+    pub __dirs: Vec<string>,
+    pub __rec: Vec<bool>,
+    pub __bufs: Vec<int>,
+    pub __ovs: Vec<int>,
+    // macOS: the stream, the pipe's write end, the dispatch queue, the
+    // CFStrings of the roots and the bytes of a line not yet complete.
+    pub __stream: int,
+    pub __wfd: int,
+    pub __queue: int,
+    pub __cfstrings: Vec<int>,
+    pub __leftover: Vec<byte>,
+    // Events read and not yet returned.
+    pub __pending: Vec<Event>,
+    pub __closed: bool,
+}
+
+impl Watcher {
+    /// A watcher with nothing added yet.
+    ///
+    /// # Errors
+    ///
+    /// `IoError::TooManyOpenFiles` or `IoError::Other` when the system
+    /// gives no watch (its limit is reached, or on wasm).
+    pub static fn new() -> Result<Watcher, IoError> {
+        let w = new Watcher(
+            -1,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+            -1,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
+        __os_open(w)?;
+        return w;
+    }
+
+    /// Watches the directory at `path`, and with `recursive` every
+    /// directory under it, including ones created later.
+    ///
+    /// # Errors
+    ///
+    /// `IoError::NotFound` when `path` does not exist,
+    /// `IoError::NotADirectory` when it is not a directory,
+    /// `IoError::AlreadyClosed` after `close`, and `IoError::Other` when
+    /// the system refuses the watch (on Linux, past
+    /// `fs.inotify.max_user_watches`).
+    pub fn add(string path, bool recursive) -> Result<unit, IoError> {
+        if self.__closed {
+            raise IoError::AlreadyClosed;
+        }
+        let m = metadata(path)?;
+        if !m.is_dir {
+            raise IoError::NotADirectory;
+        }
+        let root = realpath(path)?;
+        self.__roots.push(root);
+        self.__recursive.push(recursive);
+        __os_add(self, root, recursive)?;
+        return;
+    }
+
+    /// The directories added so far, absolute and with links resolved.
+    pub fn roots() -> Vec<string> {
+        return self.__roots;
+    }
+
+    /// Returns the events that are ready, waiting up to `timeout_ms` for
+    /// the first one: `0` does not wait, and a negative timeout waits for
+    /// ever. An empty list when the time ran out.
+    ///
+    /// # Errors
+    ///
+    /// `IoError::AlreadyClosed` after `close`, or the error of the read.
+    pub fn next(int timeout_ms) -> Result<Vec<Event>, IoError> {
+        if self.__closed {
+            raise IoError::AlreadyClosed;
+        }
+        if self.__pending.len() == 0 {
+            if __os_wait(self, timeout_ms)? {
+                __os_drain(self)?;
+            }
+        }
+        let out = self.__pending;
+        self.__pending = Vec::new();
+        return out;
+    }
+
+    /// Waits for a change, then keeps reading until nothing new has
+    /// arrived for `quiet_ms` milliseconds, and returns all of it with
+    /// repeats of the same path and change dropped. One editor save, or a
+    /// `git checkout`, comes back as one list.
+    ///
+    /// # Errors
+    ///
+    /// As [`Watcher::next`].
+    pub fn next_batch(int quiet_ms) -> Result<Vec<Event>, IoError> {
+        let out = self.next(-1)?;
+        let quiet = quiet_ms;
+        if quiet < 0 {
+            quiet = 0;
+        }
+        while true {
+            let more = self.next(quiet)?;
+            if more.len() == 0 {
+                break;
+            }
+            for e in more {
+                out.push(e);
+            }
+        }
+        return __dedup(out);
+    }
+
+    /// Stops watching and frees what the system holds for it. Further
+    /// calls give `IoError::AlreadyClosed`; a second `close` does nothing.
+    pub fn close() {
+        if self.__closed {
+            return;
+        }
+        self.__closed = true;
+        __os_close(self);
+    }
+}
+
+// `events` with each (path, change) kept once, in the order first seen.
+fn __dedup(Vec<Event> events) -> Vec<Event> {
+    let out: Vec<Event> = Vec::new();
+    for e in events {
+        let seen = false;
+        for o in out {
+            if o.path == e.path && o.change == e.change {
+                seen = true;
+                break;
+            }
+        }
+        if !seen {
+            out.push(e);
+        }
+    }
+    return out;
+}
+
+fn __join(string dir, string name) -> string {
+    let b = to_bytes(dir);
+    if b.len() > 0 && (b[b.len() - 1] == 47 || b[b.len() - 1] == 92) {
+        return dir + name;
+    }
+    return dir + __sep() + name;
+}
+
+// `n` zero bytes.
+fn __zeroes(int n) -> Vec<byte> {
+    let v: Vec<byte> = Vec::new();
+    let i = 0;
+    while i < n {
+        v.push(0);
+        i = i + 1;
+    }
+    return v;
+}
+
+// The little-endian unsigned 32-bit number at `b[at..at + 4]`.
+fn __u32(Vec<byte> b, int at) -> int {
+    return (b[at] as int) | ((b[at + 1] as int) << 8) | ((b[at + 2] as int) << 16) |
+           ((b[at + 3] as int) << 24);
+}
+
+// The little-endian 64-bit number at `b[at..at + 8]`.
+fn __u64(Vec<byte> b, int at) -> int {
+    return __u32(b, at) | (__u32(b, at + 4) << 32);
+}
+
+// `b[from..to]` as text (bytes that are not UTF-8 give "").
+fn __text(Vec<byte> b, int from, int to) -> string {
+    let part: Vec<byte> = Vec::new();
+    let i = from;
+    while i < to {
+        part.push(b[i]);
+        i = i + 1;
+    }
+    return match from_bytes(part) {
+        Result::Ok(s) => s,
+        Result::Err(_) => "",
+    };
+}
+
+// Every directory under `dir` (not following links), deepest last.
+fn __subdirs(string dir) -> Vec<string> {
+    let out: Vec<string> = Vec::new();
+    let names = match list_dir(dir) {
+        Result::Ok(v) => v,
+        Result::Err(_) => {
+            return out;
+        },
+    };
+    for name in names {
+        let p = __join(dir, name);
+        let deeper = match metadata(p) {
+            Result::Ok(m) => m.is_dir && !m.is_symlink,
+            Result::Err(_) => false,
+        };
+        if deeper {
+            out.push(p);
+            for sub in __subdirs(p) {
+                out.push(sub);
+            }
+        }
+    }
+    return out;
+}
+
+// Every file and directory under `dir` (not following links).
+fn __entries(string dir) -> Vec<string> {
+    let out: Vec<string> = Vec::new();
+    let names = match list_dir(dir) {
+        Result::Ok(v) => v,
+        Result::Err(_) => {
+            return out;
+        },
+    };
+    for name in names {
+        let p = __join(dir, name);
+        out.push(p);
+        let deeper = match metadata(p) {
+            Result::Ok(m) => m.is_dir && !m.is_symlink,
+            Result::Err(_) => false,
+        };
+        if deeper {
+            for sub in __entries(p) {
+                out.push(sub);
+            }
+        }
+    }
+    return out;
+}
+
+comptime if target::os() == "linux" {
+    extern "c" {
+        fn inotify_init1(int32 flags) -> int32;
+        fn inotify_add_watch(int32 fd, string path, uint32 mask) -> int32;
+        #[symbol("read")]
+        fn __c_read(int32 fd, Bytes buf, int n) -> int;
+        #[symbol("close")]
+        fn __c_close(int32 fd) -> int32;
+    }
+
+    fn __sep() -> string {
+        return "/";
+    }
+
+    // IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO
+    // | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF, and
+    // IN_DONT_FOLLOW | IN_EXCL_UNLINK | IN_ONLYDIR.
+    fn __mask() -> int {
+        return 0x2 | 0x4 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x02000000 | 0x04000000 | 0x01000000;
+    }
+
+    fn __os_open(Watcher w) -> Result<unit, IoError> {
+        // IN_NONBLOCK | IN_CLOEXEC
+        let fd = inotify_init1(0x800 | 0x80000);
+        if fd < 0 {
+            raise IoError::TooManyOpenFiles;
+        }
+        w.__fd = fd;
+        return;
+    }
+
+    // Watches `dir` alone; `rec` says whether directories made in it later
+    // are watched too.
+    fn __watch_dir(Watcher w, string dir, bool rec) -> Result<unit, IoError> {
+        let wd = inotify_add_watch(w.__fd, dir, __mask());
+        if wd < 0 {
+            raise IoError::Other;
+        }
+        let i = 0;
+        while i < w.__ids.len() {
+            // The same directory again (added twice): keep the wider watch.
+            if w.__ids[i] == wd {
+                w.__rec[i] = w.__rec[i] || rec;
+                return;
+            }
+            i = i + 1;
+        }
+        w.__ids.push(wd);
+        w.__dirs.push(dir);
+        w.__rec.push(rec);
+        return;
+    }
+
+    fn __os_add(Watcher w, string root, bool recursive) -> Result<unit, IoError> {
+        __watch_dir(w, root, recursive)?;
+        if recursive {
+            for d in __subdirs(root) {
+                // A directory removed meanwhile is not an error.
+                let _ = __watch_dir(w, d, true);
+            }
+        }
+        return;
+    }
+
+    fn __os_wait(Watcher w, int timeout_ms) -> Result<bool, IoError> {
+        return match wait_fd(w.__fd, timeout_ms) {
+            Result::Ok(_) => Result::Ok(true),
+            Result::Err(IoError::TimedOut) => Result::Ok(false),
+            Result::Err(e) => Result::Err(e),
+        };
+    }
+
+    fn __dir_of(Watcher w, int wd) -> int {
+        let i = 0;
+        while i < w.__ids.len() {
+            if w.__ids[i] == wd {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    fn __os_drain(Watcher w) -> Result<unit, IoError> {
+        let buf = __zeroes(65536);
+        while true {
+            let n = __c_read(w.__fd, buf, buf.len());
+            if n <= 0 {
+                break;
+            }
+            let at = 0;
+            while at + 16 <= n {
+                let wd = __u32(buf, at);
+                let mask = __u32(buf, at + 4);
+                let len = __u32(buf, at + 12);
+                let end = at + 16;
+                while end < at + 16 + len && buf[end] != 0 {
+                    end = end + 1;
+                }
+                let name = __text(buf, at + 16, end);
+                at = at + 16 + len;
+                __inotify_event(w, wd, mask, name);
+            }
+        }
+        return;
+    }
+
+    fn __inotify_event(Watcher w, int wd, int mask, string name) {
+        // IN_Q_OVERFLOW: every root needs a fresh look.
+        if (mask & 0x4000) != 0 {
+            for r in w.__roots {
+                w.__pending.push(new Event(r, Change::Rescan));
+            }
+            return;
+        }
+        let i = __dir_of(w, wd);
+        if i < 0 {
+            return;
+        }
+        let dir = w.__dirs[i];
+        // IN_IGNORED: the watch is gone (its directory was removed).
+        if (mask & 0x8000) != 0 {
+            w.__ids[i] = -1;
+            return;
+        }
+        // IN_DELETE_SELF / IN_MOVE_SELF on a root: rescan it.
+        if (mask & (0x400 | 0x800)) != 0 {
+            for r in w.__roots {
+                if r == dir {
+                    w.__pending.push(new Event(r, Change::Rescan));
+                }
+            }
+            return;
+        }
+        let path = dir;
+        if name.len() > 0 {
+            path = __join(dir, name);
+        }
+        let is_dir = (mask & 0x40000000) != 0;
+        if (mask & (0x100 | 0x80)) != 0 {
+            let change = Change::Created;
+            if (mask & 0x80) != 0 {
+                change = Change::Renamed;
+            }
+            w.__pending.push(new Event(path, change));
+            // A directory made or moved into a recursive watch: watch it,
+            // and report what is already in it (made before the watch).
+            if is_dir && w.__rec[i] {
+                let _ = __watch_dir(w, path, true);
+                for d in __subdirs(path) {
+                    let _ = __watch_dir(w, d, true);
+                }
+                for p in __entries(path) {
+                    w.__pending.push(new Event(p, Change::Created));
+                }
+            }
+            return;
+        }
+        if (mask & 0x200) != 0 {
+            w.__pending.push(new Event(path, Change::Removed));
+            return;
+        }
+        if (mask & 0x40) != 0 {
+            w.__pending.push(new Event(path, Change::Renamed));
+            return;
+        }
+        if (mask & (0x2 | 0x4 | 0x8)) != 0 {
+            w.__pending.push(new Event(path, Change::Modified));
+        }
+    }
+
+    fn __os_close(Watcher w) {
+        let _ = __c_close(w.__fd);
+        w.__fd = -1;
+    }
+} else if target::os() == "macos" {
+    extern "c" {
+        fn pipe(Bytes fds) -> int32;
+        #[symbol("read")]
+        fn __c_read(int32 fd, Bytes buf, int n) -> int;
+        #[symbol("write")]
+        fn __c_write(int32 fd, ConstBytes buf, int n) -> int;
+        #[symbol("close")]
+        fn __c_close(int32 fd) -> int32;
+        fn fcntl(int32 fd, int32 cmd, int arg) -> int32;
+        #[symbol("strlen")]
+        fn __c_strlen(int s) -> int;
+        #[symbol("memcpy")]
+        fn __c_memcpy(Bytes dst, int src, int n) -> int;
+        fn dispatch_queue_create(string label, int attr) -> int;
+        fn dispatch_release(int object);
+    }
+
+    extern "CoreFoundation" {
+        fn CFStringCreateWithCString(int alloc, string s, uint32 encoding) -> int;
+        fn CFArrayCreate(int alloc, Vec<int> values, int n, int callbacks) -> int;
+        fn CFRelease(int cf);
+    }
+
+    extern "CoreServices" {
+        fn FSEventStreamCreate(
+            int alloc,
+            fn(int stream, int info, int n, int paths, int flags, int ids) -> int callback,
+            ConstBytes context,
+            int paths,
+            uint64 since,
+            float latency,
+            uint32 flags,
+        ) -> int;
+        fn FSEventStreamSetDispatchQueue(int stream, int queue);
+        fn FSEventStreamStart(int stream) -> bool;
+        fn FSEventStreamStop(int stream);
+        fn FSEventStreamInvalidate(int stream);
+        fn FSEventStreamRelease(int stream);
+    }
+
+    fn __sep() -> string {
+        return "/";
+    }
+
+    // FSEvents calls this on a thread of its own: it writes one line per
+    // event, `FLAGS TAB PATH`, to the pipe whose write end is `info`. C
+    // declares it void; the int it returns is ignored.
+    fn __fsevents_callback(int stream, int info, int n, int paths, int flags, int ids) -> int {
+        let addrs = __zeroes(n * 8);
+        let _ = __c_memcpy(addrs, paths, n * 8);
+        let bits = __zeroes(n * 4);
+        let _ = __c_memcpy(bits, flags, n * 4);
+        let out: Vec<byte> = Vec::new();
+        let i = 0;
+        while i < n {
+            let p = __u64(addrs, i * 8);
+            let len = __c_strlen(p);
+            let name = __zeroes(len);
+            let _ = __c_memcpy(name, p, len);
+            for c in to_bytes(__u32(bits, i * 4).show()) {
+                out.push(c);
+            }
+            out.push(9);
+            for c in name {
+                out.push(c);
+            }
+            out.push(10);
+            i = i + 1;
+        }
+        let _ = __c_write(info, out, out.len());
+        return 0;
+    }
+
+    fn __os_open(Watcher w) -> Result<unit, IoError> {
+        let fds = __zeroes(8);
+        if pipe(fds) != 0 {
+            raise IoError::TooManyOpenFiles;
+        }
+        w.__fd = __u32(fds, 0);
+        w.__wfd = __u32(fds, 4);
+        // F_SETFL O_NONBLOCK on the read end: a drain stops when it is empty.
+        let _ = fcntl(w.__fd, 4, 0x4);
+        w.__queue = dispatch_queue_create("coil.io.watch", 0);
+        return;
+    }
+
+    // Stops the stream (if any) and starts one over every root: FSEvents
+    // takes its paths when the stream is made.
+    fn __restart(Watcher w) -> Result<unit, IoError> {
+        __stop(w);
+        let values: Vec<int> = Vec::new();
+        for r in w.__roots {
+            // kCFStringEncodingUTF8
+            let s = CFStringCreateWithCString(0, r, 0x08000100);
+            w.__cfstrings.push(s);
+            values.push(s);
+        }
+        let paths = CFArrayCreate(0, values, values.len(), 0);
+        // FSEventStreamContext (FSEvents copies it): version 0, then `info`
+        // (the pipe's write end, which the callback gets back), and the
+        // retain, release and copyDescription callbacks left NULL.
+        let ctx = __zeroes(40);
+        let i = 0;
+        while i < 8 {
+            ctx[8 + i] = ((w.__wfd >> (i * 8)) & 0xFF) as byte;
+            i = i + 1;
+        }
+        // kFSEventStreamEventIdSinceNow (all ones); NoDefer | WatchRoot | FileEvents.
+        let stream = FSEventStreamCreate(0, __fsevents_callback, ctx, paths, -1, 0.05, 0x2 | 0x4 | 0x10);
+        CFRelease(paths);
+        if stream == 0 {
+            raise IoError::Other;
+        }
+        FSEventStreamSetDispatchQueue(stream, w.__queue);
+        if !FSEventStreamStart(stream) {
+            FSEventStreamInvalidate(stream);
+            FSEventStreamRelease(stream);
+            raise IoError::Other;
+        }
+        w.__stream = stream;
+        return;
+    }
+
+    fn __stop(Watcher w) {
+        if w.__stream != 0 {
+            FSEventStreamStop(w.__stream);
+            FSEventStreamInvalidate(w.__stream);
+            FSEventStreamRelease(w.__stream);
+            w.__stream = 0;
+        }
+        for s in w.__cfstrings {
+            CFRelease(s);
+        }
+        w.__cfstrings = Vec::new();
+    }
+
+    fn __os_add(Watcher w, string root, bool recursive) -> Result<unit, IoError> {
+        return __restart(w);
+    }
+
+    fn __os_wait(Watcher w, int timeout_ms) -> Result<bool, IoError> {
+        return match wait_fd(w.__fd, timeout_ms) {
+            Result::Ok(_) => Result::Ok(true),
+            Result::Err(IoError::TimedOut) => Result::Ok(false),
+            Result::Err(e) => Result::Err(e),
+        };
+    }
+
+    // Whether `path` is under a root watched recursively, or directly in
+    // (or is) any root.
+    fn __wanted(Watcher w, string path) -> bool {
+        let i = 0;
+        while i < w.__roots.len() {
+            let r = w.__roots[i];
+            let rec = w.__recursive[i];
+            i = i + 1;
+            if path == r {
+                return true;
+            }
+            let prefix = r + "/";
+            if path.starts_with(prefix) {
+                let rest = to_bytes(path).len() - to_bytes(prefix).len();
+                if rec || !__has_slash(path, to_bytes(prefix).len()) {
+                    return rest > 0;
+                }
+            }
+        }
+        return false;
+    }
+
+    fn __has_slash(string s, int from) -> bool {
+        let b = to_bytes(s);
+        let i = from;
+        while i < b.len() {
+            if b[i] == 47 {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn __fsevent(Watcher w, int flags, string path) {
+        // MustScanSubDirs | UserDropped | KernelDropped | RootChanged
+        if (flags & (0x1 | 0x2 | 0x4 | 0x20)) != 0 {
+            for r in w.__roots {
+                if path == r || path.starts_with(r + "/") || r.starts_with(path) {
+                    w.__pending.push(new Event(r, Change::Rescan));
+                }
+            }
+            return;
+        }
+        if !__wanted(w, path) {
+            return;
+        }
+        let exists = match metadata(path) {
+            Result::Ok(_) => true,
+            Result::Err(_) => false,
+        };
+        // FSEvents folds a burst into one event with several flags: what
+        // is there now decides between them.
+        let change = Change::Modified;
+        if (flags & 0x200) != 0 && !exists {
+            change = Change::Removed;
+        } else if (flags & 0x800) != 0 {
+            change = Change::Renamed;
+        } else if (flags & 0x100) != 0 && (flags & 0x1000) == 0 {
+            change = Change::Created;
+        } else if !exists {
+            change = Change::Removed;
+        }
+        w.__pending.push(new Event(path, change));
+    }
+
+    fn __os_drain(Watcher w) -> Result<unit, IoError> {
+        let buf = __zeroes(65536);
+        while true {
+            let n = __c_read(w.__fd, buf, buf.len());
+            if n <= 0 {
+                break;
+            }
+            let i = 0;
+            while i < n {
+                w.__leftover.push(buf[i]);
+                i = i + 1;
+            }
+        }
+        // Whole lines only; a partial last line waits for the next drain.
+        let b = w.__leftover;
+        let start = 0;
+        let i = 0;
+        while i < b.len() {
+            if b[i] == 10 {
+                let tab = start;
+                while tab < i && b[tab] != 9 {
+                    tab = tab + 1;
+                }
+                let flags = 0;
+                let j = start;
+                while j < tab {
+                    flags = flags * 10 + ((b[j] as int) - 48);
+                    j = j + 1;
+                }
+                __fsevent(w, flags, __text(b, tab + 1, i));
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        let rest: Vec<byte> = Vec::new();
+        while start < b.len() {
+            rest.push(b[start]);
+            start = start + 1;
+        }
+        w.__leftover = rest;
+        return;
+    }
+
+    fn __os_close(Watcher w) {
+        __stop(w);
+        let _ = __c_close(w.__fd);
+        let _ = __c_close(w.__wfd);
+        if w.__queue != 0 {
+            dispatch_release(w.__queue);
+            w.__queue = 0;
+        }
+        w.__fd = -1;
+    }
+} else if target::os() == "windows" {
+    extern "kernel32" {
+        fn CreateFileW(
+            ConstBytes name,
+            uint32 access,
+            uint32 share,
+            int security,
+            uint32 disposition,
+            uint32 flags,
+            int template,
+        ) -> int;
+        fn ReadDirectoryChangesW(
+            int dir,
+            int buf,
+            uint32 len,
+            int32 subtree,
+            uint32 filter,
+            int returned,
+            int overlapped,
+            int routine,
+        ) -> int32;
+        fn CreateEventW(int security, int32 manual, int32 initial, int name) -> int;
+        fn ResetEvent(int event) -> int32;
+        fn GetOverlappedResult(int file, int overlapped, Bytes transferred, int32 wait) -> int32;
+        fn CancelIoEx(int file, int overlapped) -> int32;
+        fn CloseHandle(int handle) -> int32;
+    }
+
+    extern "c" {
+        #[symbol("malloc")]
+        fn __c_malloc(int n) -> int;
+        #[symbol("calloc")]
+        fn __c_calloc(int n, int size) -> int;
+        #[symbol("free")]
+        fn __c_free(int p);
+        #[symbol("memcpy")]
+        fn __c_memcpy(Bytes dst, int src, int n) -> int;
+        #[symbol("memcpy")]
+        fn __c_copy_in(int dst, ConstBytes src, int n) -> int;
+    }
+
+    fn __sep() -> string {
+        return "\\";
+    }
+
+    fn __buffer_size() -> int {
+        return 65536;
+    }
+
+    // `s` as NUL-terminated UTF-16LE bytes (a `const wchar_t *`).
+    fn __wide(string s) -> Vec<byte> {
+        let b = to_bytes(s);
+        let out: Vec<byte> = Vec::new();
+        let i = 0;
+        while i < b.len() {
+            let c = b[i] as int;
+            let cp = c;
+            let more = 0;
+            if c >= 0xF0 {
+                cp = c & 0x07;
+                more = 3;
+            } else if c >= 0xE0 {
+                cp = c & 0x0F;
+                more = 2;
+            } else if c >= 0xC0 {
+                cp = c & 0x1F;
+                more = 1;
+            }
+            i = i + 1;
+            while more > 0 && i < b.len() {
+                cp = (cp << 6) | ((b[i] as int) & 0x3F);
+                i = i + 1;
+                more = more - 1;
+            }
+            if cp >= 0x10000 {
+                let v = cp - 0x10000;
+                __unit(out, 0xD800 | (v >> 10));
+                __unit(out, 0xDC00 | (v & 0x3FF));
+            } else {
+                __unit(out, cp);
+            }
+        }
+        __unit(out, 0);
+        return out;
+    }
+
+    // One UTF-16 code unit, little-endian.
+    fn __unit(Vec<byte> out, int u) {
+        out.push((u & 0xFF) as byte);
+        out.push(((u >> 8) & 0xFF) as byte);
+    }
+
+    // The UTF-16LE text `b[from..from + len]` (`len` in bytes) as a string.
+    fn __narrow(Vec<byte> b, int from, int len) -> string {
+        let out: Vec<byte> = Vec::new();
+        let i = from;
+        while i + 1 < from + len {
+            let cp = (b[i] as int) | ((b[i + 1] as int) << 8);
+            i = i + 2;
+            if cp >= 0xD800 && cp < 0xDC00 && i + 1 < from + len {
+                let lo = (b[i] as int) | ((b[i + 1] as int) << 8);
+                i = i + 2;
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            }
+            if cp < 0x80 {
+                out.push(cp as byte);
+            } else if cp < 0x800 {
+                out.push((0xC0 | (cp >> 6)) as byte);
+                out.push((0x80 | (cp & 0x3F)) as byte);
+            } else if cp < 0x10000 {
+                out.push((0xE0 | (cp >> 12)) as byte);
+                out.push((0x80 | ((cp >> 6) & 0x3F)) as byte);
+                out.push((0x80 | (cp & 0x3F)) as byte);
+            } else {
+                out.push((0xF0 | (cp >> 18)) as byte);
+                out.push((0x80 | ((cp >> 12) & 0x3F)) as byte);
+                out.push((0x80 | ((cp >> 6) & 0x3F)) as byte);
+                out.push((0x80 | (cp & 0x3F)) as byte);
+            }
+        }
+        return match from_bytes(out) {
+            Result::Ok(s) => s,
+            Result::Err(_) => "",
+        };
+    }
+
+    fn __os_open(Watcher w) -> Result<unit, IoError> {
+        // A manual-reset event every directory's read signals.
+        let ev = CreateEventW(0, 1, 0, 0);
+        if ev == 0 {
+            raise IoError::Other;
+        }
+        w.__fd = ev;
+        return;
+    }
+
+    // FILE_NOTIFY_CHANGE_FILE_NAME | DIR_NAME | ATTRIBUTES | SIZE |
+    // LAST_WRITE | CREATION
+    fn __filter() -> int {
+        return 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x40;
+    }
+
+    // Starts the next read on root `i`.
+    fn __read(Watcher w, int i) -> Result<unit, IoError> {
+        let rec = 0;
+        if w.__recursive[i] {
+            rec = 1;
+        }
+        let ok = ReadDirectoryChangesW(
+            w.__ids[i],
+            w.__bufs[i],
+            __buffer_size(),
+            rec,
+            __filter(),
+            0,
+            w.__ovs[i],
+            0,
+        );
+        if ok == 0 {
+            raise IoError::Other;
+        }
+        return;
+    }
+
+    fn __os_add(Watcher w, string root, bool recursive) -> Result<unit, IoError> {
+        // FILE_LIST_DIRECTORY; share read, write and delete; OPEN_EXISTING;
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED.
+        let h = CreateFileW(__wide(root), 0x1, 0x7, 0, 3, 0x02000000 | 0x40000000, 0);
+        if h == -1 || h == 0 {
+            raise IoError::PermissionDenied;
+        }
+        let buf = __c_malloc(__buffer_size());
+        // OVERLAPPED (32 bytes), zeroed, with hEvent at offset 24.
+        let ov = __c_calloc(1, 32);
+        let ev: Vec<byte> = Vec::new();
+        let i = 0;
+        while i < 8 {
+            ev.push(((w.__fd >> (i * 8)) & 0xFF) as byte);
+            i = i + 1;
+        }
+        let _ = __c_copy_in(ov + 24, ev, 8);
+        w.__ids.push(h);
+        w.__dirs.push(root);
+        w.__bufs.push(buf);
+        w.__ovs.push(ov);
+        return __read(w, w.__ids.len() - 1);
+    }
+
+    fn __os_wait(Watcher w, int timeout_ms) -> Result<bool, IoError> {
+        return match wait_handle(w.__fd, timeout_ms) {
+            Result::Ok(_) => Result::Ok(true),
+            Result::Err(IoError::TimedOut) => Result::Ok(false),
+            Result::Err(e) => Result::Err(e),
+        };
+    }
+
+    fn __os_drain(Watcher w) -> Result<unit, IoError> {
+        let _ = ResetEvent(w.__fd);
+        let i = 0;
+        while i < w.__ids.len() {
+            let got = __zeroes(4);
+            // A read still pending answers FALSE (ERROR_IO_INCOMPLETE).
+            if GetOverlappedResult(w.__ids[i], w.__ovs[i], got, 0) != 0 {
+                let n = __u32(got, 0);
+                let root = w.__dirs[i];
+                if n == 0 {
+                    // The buffer overflowed: the changes are lost.
+                    w.__pending.push(new Event(root, Change::Rescan));
+                } else {
+                    let b = __zeroes(n);
+                    let _ = __c_memcpy(b, w.__bufs[i], n);
+                    let at = 0;
+                    while true {
+                        let next = __u32(b, at);
+                        let action = __u32(b, at + 4);
+                        let len = __u32(b, at + 8);
+                        let path = __join(root, __narrow(b, at + 12, len));
+                        let change = Change::Modified;
+                        if action == 1 {
+                            change = Change::Created;
+                        } else if action == 2 {
+                            change = Change::Removed;
+                        } else if action == 4 || action == 5 {
+                            change = Change::Renamed;
+                        }
+                        w.__pending.push(new Event(path, change));
+                        if next == 0 {
+                            break;
+                        }
+                        at = at + next;
+                    }
+                }
+                __read(w, i)?;
+            }
+            i = i + 1;
+        }
+        return;
+    }
+
+    fn __os_close(Watcher w) {
+        let i = 0;
+        while i < w.__ids.len() {
+            let _ = CancelIoEx(w.__ids[i], w.__ovs[i]);
+            let got = __zeroes(4);
+            // Wait for the cancelled read before freeing what it writes to.
+            let _ = GetOverlappedResult(w.__ids[i], w.__ovs[i], got, 1);
+            let _ = CloseHandle(w.__ids[i]);
+            __c_free(w.__bufs[i]);
+            __c_free(w.__ovs[i]);
+            i = i + 1;
+        }
+        w.__ids = Vec::new();
+        let _ = CloseHandle(w.__fd);
+        w.__fd = -1;
+    }
+} else {
+    fn __sep() -> string {
+        return "/";
+    }
+
+    fn __os_open(Watcher w) -> Result<unit, IoError> {
+        raise IoError::Other;
+    }
+
+    fn __os_add(Watcher w, string root, bool recursive) -> Result<unit, IoError> {
+        raise IoError::Other;
+    }
+
+    fn __os_wait(Watcher w, int timeout_ms) -> Result<bool, IoError> {
+        raise IoError::Other;
+    }
+
+    fn __os_drain(Watcher w) -> Result<unit, IoError> {
+        raise IoError::Other;
+    }
+
+    fn __os_close(Watcher w) {}
+}
