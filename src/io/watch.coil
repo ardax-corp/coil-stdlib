@@ -517,8 +517,6 @@ comptime if target::os() == "linux" {
         fn __c_write(int32 fd, ConstBytes buf, int n) -> int;
         #[symbol("close")]
         fn __c_close(int32 fd) -> int32;
-        // Variadic in C: on Apple arm64 the third argument goes on the stack.
-        fn fcntl(int32 fd, int32 cmd, ...) -> int32;
         #[symbol("strlen")]
         fn __c_strlen(int s) -> int;
         #[symbol("memcpy")]
@@ -590,8 +588,6 @@ comptime if target::os() == "linux" {
         }
         w.__fd = __u32(fds, 0);
         w.__wfd = __u32(fds, 4);
-        // F_SETFL O_NONBLOCK on the read end: a drain stops when it is empty.
-        let _ = fcntl(w.__fd, 4, 0x4);
         w.__queue = dispatch_queue_create("coil.io.watch", 0);
         return;
     }
