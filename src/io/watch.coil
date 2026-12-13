@@ -723,18 +723,22 @@ comptime if target::os() == "linux" {
             Result::Err(_) => false,
         };
         // FSEvents folds a burst into one event with several flags: what
-        // is there now decides between them.
-        let change = Change::Modified;
+        // is there now decides between them. A file made and written in one
+        // burst (`write_text`) reports both Created and Modified.
         if (flags & 0x200) != 0 && !exists {
-            change = Change::Removed;
+            w.__pending.push(new Event(path, Change::Removed));
         } else if (flags & 0x800) != 0 {
-            change = Change::Renamed;
-        } else if (flags & 0x100) != 0 && (flags & 0x1000) == 0 {
-            change = Change::Created;
+            w.__pending.push(new Event(path, Change::Renamed));
         } else if !exists {
-            change = Change::Removed;
+            w.__pending.push(new Event(path, Change::Removed));
+        } else if (flags & 0x100) != 0 {
+            w.__pending.push(new Event(path, Change::Created));
+            if (flags & 0x1000) != 0 {
+                w.__pending.push(new Event(path, Change::Modified));
+            }
+        } else {
+            w.__pending.push(new Event(path, Change::Modified));
         }
-        w.__pending.push(new Event(path, change));
     }
 
     // Whether the pipe's read end has data now: poll() with a zero timeout
