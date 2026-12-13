@@ -26,7 +26,7 @@ jobs:
         run: coil --allow-read --allow-write --allow-libc --root src .github/probe/fsevents_probe.coil
       - name: io::watch tests
         timeout-minutes: 5
-        run: coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil
+        run: for i in 1 2 3 4 5; do coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil; done
       - name: io::watch doc tests
         if: always()
         timeout-minutes: 5
@@ -58,7 +58,7 @@ jobs:
         run: coil --allow-read --allow-write --allow-libc --root src .github/probe/watch_probe.coil
       - name: io::watch tests
         timeout-minutes: 5
-        run: coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil
+        run: for i in 1 2 3 4 5; do coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil; done
       - name: io::watch doc tests
         if: always()
         timeout-minutes: 5
