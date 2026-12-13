@@ -18,7 +18,7 @@ use io::fs::list_dir;
 use io::fs::realpath;
 use string::{from_bytes, to_bytes};
 use ffi::types::{Bytes, ConstBytes};
-use text::Searchable;
+use text::{Searchable, Text};
 use target;
 
 /// What happened at an [`Event`]'s path.
@@ -151,7 +151,7 @@ impl Watcher {
         if !m.is_dir {
             raise IoError::NotADirectory;
         }
-        let root = realpath(path)?;
+        let root = __plain(realpath(path)?);
         self.__roots.push(root);
         self.__recursive.push(recursive);
         __os_add(self, root, recursive)?;
@@ -262,6 +262,15 @@ fn __zeroes(int n) -> Vec<byte> {
 fn __u32(Vec<byte> b, int at) -> int {
     return (b[at] as int) | ((b[at + 1] as int) << 8) | ((b[at + 2] as int) << 16) |
            ((b[at + 3] as int) << 24);
+}
+
+// `path` without Windows' `\\?\` prefix (which `realpath` gives there),
+// so event paths read as the user wrote them. UNC paths keep theirs.
+fn __plain(string path) -> string {
+    if path.starts_with("\\\\?\\") && !path.starts_with("\\\\?\\UNC\\") {
+        return path.slice(4, path.len()).unwrap_or(path);
+    }
+    return path;
 }
 
 // The little-endian 64-bit number at `b[at..at + 8]`.
@@ -521,6 +530,7 @@ comptime if target::os() == "linux" {
         fn __c_strlen(int s) -> int;
         #[symbol("memcpy")]
         fn __c_memcpy(Bytes dst, int src, int n) -> int;
+        fn poll(Bytes fds, uint32 n, int32 timeout_ms) -> int32;
         fn dispatch_queue_create(string label, int attr) -> int;
         fn dispatch_release(int object);
     }
@@ -720,10 +730,23 @@ comptime if target::os() == "linux" {
         w.__pending.push(new Event(path, change));
     }
 
+    // Whether the pipe's read end has data now: poll() with a zero timeout
+    // on one `struct pollfd` (int fd, short events = POLLIN, short revents).
+    fn __has_input(int fd) -> bool {
+        let p = __zeroes(8);
+        let i = 0;
+        while i < 4 {
+            p[i] = ((fd >> (i * 8)) & 0xFF) as byte;
+            i = i + 1;
+        }
+        p[4] = 1;
+        return poll(p, 1, 0) > 0;
+    }
+
     fn __os_drain(Watcher w) -> Result<unit, IoError> {
         let buf = __zeroes(65536);
         // Read only while the pipe has data, so a drain never blocks.
-        while wait_fd(w.__fd, 0).is_ok() {
+        while __has_input(w.__fd) {
             let n = __c_read(w.__fd, buf, buf.len());
             if n <= 0 {
                 break;
