@@ -20,6 +20,10 @@ jobs:
       - name: probe
         timeout-minutes: 2
         run: coil --allow-read --allow-write --allow-libc --root src .github/probe/watch_probe.coil
+      - name: fsevents probe
+        if: always() && runner.os == 'macOS'
+        timeout-minutes: 2
+        run: coil --allow-read --allow-write --allow-libc --root src .github/probe/fsevents_probe.coil
       - name: io::watch tests
         timeout-minutes: 5
         run: coil test --allow-read --allow-write --allow-libc --root src tests/io_watch.coil
@@ -45,7 +49,7 @@ jobs:
           base=https://github.com/ardax-corp/coil-lang/releases/download/edge
           mkdir -p "$RUNNER_TEMP/coil"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/coil.tar.gz" "$base/coil-x86_64-pc-windows-gnu.tar.gz"
-          tar --force-local -xzf "$RUNNER_TEMP/coil.tar.gz" -C "$RUNNER_TEMP/coil"
+          (cd "$RUNNER_TEMP" && tar -xzf coil.tar.gz -C coil)
           bin="$(dirname "$(find "$RUNNER_TEMP/coil" -iname coil.exe | head -1)")"
           echo "$bin" >> "$GITHUB_PATH"
           ls "$bin"

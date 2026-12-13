@@ -1,0 +1,99 @@
+// Raw FSEvents probe: is the callback called, and when?
+use io::sync::{println, eprintln};
+use io::fs::{create_dir_all, realpath};
+use io::file::{write_text};
+use io::wait_fd;
+use clock::sleep_ms;
+use ffi::types::{Bytes, ConstBytes};
+
+extern "c" {
+    fn pipe(Bytes fds) -> int32;
+    #[symbol("read")]
+    fn c_read(int32 fd, Bytes buf, int n) -> int;
+    #[symbol("write")]
+    fn c_write(int32 fd, ConstBytes buf, int n) -> int;
+    fn dispatch_queue_create(string label, int attr) -> int;
+}
+
+extern "CoreFoundation" {
+    fn CFStringCreateWithCString(int alloc, string s, uint32 encoding) -> int;
+    fn CFArrayCreate(int alloc, Vec<int> values, int n, int callbacks) -> int;
+    fn CFArrayGetCount(int a) -> int;
+    fn CFRunLoopGetCurrent() -> int;
+}
+
+extern "CoreServices" {
+    fn FSEventStreamCreate(
+        int alloc,
+        fn(int stream, int info, int n, int paths, int flags, int ids) -> int callback,
+        ConstBytes context,
+        int paths,
+        uint64 since,
+        float latency,
+        uint32 flags,
+    ) -> int;
+    fn FSEventStreamSetDispatchQueue(int stream, int queue);
+    fn FSEventStreamStart(int stream) -> bool;
+    fn FSEventStreamFlushSync(int stream);
+    fn FSEventStreamCopyPathsBeingWatched(int stream) -> int;
+}
+
+fn zeroes(int n) -> Vec<byte> {
+    let v: Vec<byte> = Vec::new();
+    let i = 0;
+    while i < n {
+        v.push(0);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn cb(int stream, int info, int n, int paths, int flags, int ids) -> int {
+    let _ = eprintln("callback: n=" + n.show() + " info=" + info.show());
+    let msg: Vec<byte> = [120, 10];
+    let _ = c_write(info, msg, 2);
+    return 0;
+}
+
+fn main() {
+    create_dir_all("fsprobe")?;
+    let root = realpath("fsprobe")?;
+    println("root " + root)?;
+    let fds = zeroes(8);
+    println("pipe " + pipe(fds).show())?;
+    let rfd = (fds[0] as int) | ((fds[1] as int) << 8);
+    let wfd = (fds[4] as int) | ((fds[5] as int) << 8);
+    println("fds " + rfd.show() + " " + wfd.show())?;
+    let s = CFStringCreateWithCString(0, root, 0x08000100);
+    println("cfstring " + (s != 0).show())?;
+    let values: Vec<int> = [s];
+    let arr = CFArrayCreate(0, values, 1, 0);
+    println("array count " + CFArrayGetCount(arr).show())?;
+    let ctx = zeroes(40);
+    let i = 0;
+    while i < 8 {
+        ctx[8 + i] = ((wfd >> (i * 8)) & 0xFF) as byte;
+        i = i + 1;
+    }
+    let stream = FSEventStreamCreate(0, cb, ctx, arr, -1, 0.05, 0x2 | 0x4 | 0x10);
+    println("stream " + (stream != 0).show())?;
+    let watched = FSEventStreamCopyPathsBeingWatched(stream);
+    println("watched count " + CFArrayGetCount(watched).show())?;
+    let q = dispatch_queue_create("probe", 0);
+    println("queue " + (q != 0).show())?;
+    FSEventStreamSetDispatchQueue(stream, q);
+    println("start " + FSEventStreamStart(stream).show())?;
+    write_text("fsprobe/a.txt", "x")?;
+    println("wrote; sleeping 3 s")?;
+    sleep_ms(3000);
+    println("flush")?;
+    FSEventStreamFlushSync(stream);
+    println("ready after sleep: " + wait_fd(rfd, 0).is_ok().show())?;
+    write_text("fsprobe/b.txt", "y")?;
+    println("waiting 5 s with wait_fd")?;
+    println("ready: " + wait_fd(rfd, 5000).is_ok().show())?;
+    let buf = zeroes(64);
+    if wait_fd(rfd, 0).is_ok() {
+        println("read " + c_read(rfd, buf, 64).show())?;
+    }
+}
