@@ -15,6 +15,7 @@ use io::wait_fd;
 use io::wait_handle;
 use io::fs::metadata;
 use io::fs::list_dir;
+use io::fs::realpath;
 use string::{from_bytes, to_bytes};
 use ffi::types::{Bytes, ConstBytes};
 use text::Searchable;
@@ -150,7 +151,7 @@ impl Watcher {
         if !m.is_dir {
             raise IoError::NotADirectory;
         }
-        let root = __absolute(path)?;
+        let root = realpath(path)?;
         self.__roots.push(root);
         self.__recursive.push(recursive);
         __os_add(self, root, recursive)?;
@@ -340,34 +341,10 @@ comptime if target::os() == "linux" {
         fn __c_read(int32 fd, Bytes buf, int n) -> int;
         #[symbol("close")]
         fn __c_close(int32 fd) -> int32;
-        #[symbol("realpath")]
-        fn __c_realpath(string path, int resolved) -> int;
-        #[symbol("strlen")]
-        fn __c_strlen(int s) -> int;
-        #[symbol("memcpy")]
-        fn __c_memcpy(Bytes dst, int src, int n) -> int;
-        #[symbol("free")]
-        fn __c_free(int p);
     }
 
     fn __sep() -> string {
         return "/";
-    }
-
-    // `path` absolute, with links resolved (realpath).
-    fn __absolute(string path) -> Result<string, IoError> {
-        let p = __c_realpath(path, 0);
-        if p == 0 {
-            raise IoError::NotFound;
-        }
-        let n = __c_strlen(p);
-        let b = __zeroes(n);
-        let _ = __c_memcpy(b, p, n);
-        __c_free(p);
-        return match from_bytes(b) {
-            Result::Ok(s) => Result::Ok(s),
-            Result::Err(_) => Result::Err(IoError::InvalidInput),
-        };
     }
 
     // IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO
@@ -541,14 +518,10 @@ comptime if target::os() == "linux" {
         #[symbol("close")]
         fn __c_close(int32 fd) -> int32;
         fn fcntl(int32 fd, int32 cmd, int arg) -> int32;
-        #[symbol("realpath")]
-        fn __c_realpath(string path, int resolved) -> int;
         #[symbol("strlen")]
         fn __c_strlen(int s) -> int;
         #[symbol("memcpy")]
         fn __c_memcpy(Bytes dst, int src, int n) -> int;
-        #[symbol("free")]
-        fn __c_free(int p);
         fn dispatch_queue_create(string label, int attr) -> int;
         fn dispatch_release(int object);
     }
@@ -578,21 +551,6 @@ comptime if target::os() == "linux" {
 
     fn __sep() -> string {
         return "/";
-    }
-
-    fn __absolute(string path) -> Result<string, IoError> {
-        let p = __c_realpath(path, 0);
-        if p == 0 {
-            raise IoError::NotFound;
-        }
-        let n = __c_strlen(p);
-        let b = __zeroes(n);
-        let _ = __c_memcpy(b, p, n);
-        __c_free(p);
-        return match from_bytes(b) {
-            Result::Ok(s) => Result::Ok(s),
-            Result::Err(_) => Result::Err(IoError::InvalidInput),
-        };
     }
 
     // FSEvents calls this on a thread of its own: it writes one line per
@@ -857,10 +815,6 @@ comptime if target::os() == "linux" {
         fn __c_memcpy(Bytes dst, int src, int n) -> int;
         #[symbol("memcpy")]
         fn __c_copy_in(int dst, ConstBytes src, int n) -> int;
-        #[symbol("_fullpath")]
-        fn __c_fullpath(int out, string path, int max) -> int;
-        #[symbol("strlen")]
-        fn __c_strlen(int s) -> int;
     }
 
     fn __sep() -> string {
@@ -869,21 +823,6 @@ comptime if target::os() == "linux" {
 
     fn __buffer_size() -> int {
         return 65536;
-    }
-
-    fn __absolute(string path) -> Result<string, IoError> {
-        let p = __c_fullpath(0, path, 0);
-        if p == 0 {
-            raise IoError::NotFound;
-        }
-        let n = __c_strlen(p);
-        let b = __zeroes(n);
-        let _ = __c_memcpy(b, p, n);
-        __c_free(p);
-        return match from_bytes(b) {
-            Result::Ok(s) => Result::Ok(s),
-            Result::Err(_) => Result::Err(IoError::InvalidInput),
-        };
     }
 
     // `s` as NUL-terminated UTF-16LE bytes (a `const wchar_t *`).
@@ -1095,10 +1034,6 @@ comptime if target::os() == "linux" {
 } else {
     fn __sep() -> string {
         return "/";
-    }
-
-    fn __absolute(string path) -> Result<string, IoError> {
-        return path;
     }
 
     fn __os_open(Watcher w) -> Result<unit, IoError> {
