@@ -10,3 +10,15 @@ test("buf push and pad") {
     b.pad_left(10, " ");
     assert!(b.to_string().len() == 10);
 }
+
+test("buf hex digits, sign and snapshot") {
+    let b = Buf::new();
+    for i in 0..16 {
+        b.push_hex(i);
+    }
+    let snapshot = b.to_string();
+    b.push_hex(-255);
+    b.push_hex(-9223372036854775807 - 1);
+    assert!(snapshot == "0123456789abcdef");
+    assert!(b.to_string() == "0123456789abcdef-ff-8000000000000000");
+}
