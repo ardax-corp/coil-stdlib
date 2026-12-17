@@ -4,6 +4,22 @@ use ascii::{is_digit, digit_val, digit_char, hex_digit, hex_val};
 use arith::INT_MIN;
 
 fn hex_nibble_char(int n) -> string {
+    // Reuse literals for every nibble instead of decoding a fresh
+    // one-byte buffer for each digit of int_to_hex.
+    if n >= 0 && n < 10 {
+        return digit_char(n);
+    }
+    if n >= 10 && n <= 15 {
+        return match n {
+            10 => "a",
+            11 => "b",
+            12 => "c",
+            13 => "d",
+            14 => "e",
+            default => "f",
+        };
+    }
+    // Preserve the byte conversion for callers outside the nibble range.
     let b = hex_digit(n);
     let v: Vec<byte> = Vec::new();
     v.push(b);
