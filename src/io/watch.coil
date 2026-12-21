@@ -109,7 +109,7 @@ impl Watcher {
     ///
     /// # Errors
     ///
-    /// `IoError::TooManyOpenFiles` or `IoError::Other` when the system
+    /// `io::IoError::TooManyOpenFiles` or `io::IoError::Other` when the system
     /// gives no watch (its limit is reached, or on wasm).
     pub static fn new() -> Result<Watcher, IoError> {
         let w = new Watcher(
@@ -138,9 +138,9 @@ impl Watcher {
     ///
     /// # Errors
     ///
-    /// `IoError::NotFound` when `path` does not exist,
-    /// `IoError::NotADirectory` when it is not a directory,
-    /// `IoError::AlreadyClosed` after `close`, and `IoError::Other` when
+    /// `io::IoError::NotFound` when `path` does not exist,
+    /// `io::IoError::NotADirectory` when it is not a directory,
+    /// `io::IoError::AlreadyClosed` after `close`, and `io::IoError::Other` when
     /// the system refuses the watch (on Linux, past
     /// `fs.inotify.max_user_watches`).
     pub fn add(string path, bool recursive) -> Result<unit, IoError> {
@@ -169,7 +169,7 @@ impl Watcher {
     ///
     /// # Errors
     ///
-    /// `IoError::AlreadyClosed` after `close`, or the error of the read.
+    /// `io::IoError::AlreadyClosed` after `close`, or the error of the read.
     pub fn next(int timeout_ms) -> Result<Vec<Event>, IoError> {
         if self.__closed {
             raise IoError::AlreadyClosed;
@@ -211,7 +211,7 @@ impl Watcher {
     }
 
     /// Stops watching and frees what the system holds for it. Further
-    /// calls give `IoError::AlreadyClosed`; a second `close` does nothing.
+    /// calls give `io::IoError::AlreadyClosed`; a second `close` does nothing.
     pub fn close() {
         if self.__closed {
             return;

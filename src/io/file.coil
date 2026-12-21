@@ -12,7 +12,7 @@ use string::{to_bytes, from_bytes};
 ///
 /// # Errors
 ///
-/// `IoError::NotFound` when the file does not exist, `PermissionDenied` when it cannot be opened.
+/// `io::IoError::NotFound` when the file does not exist, `PermissionDenied` when it cannot be opened.
 fn read_bytes(string path) -> Result<Vec<byte>, IoError> {
     let s = open(path, "r")?;
     let buf = match read_to_end(s) {
@@ -52,7 +52,7 @@ fn write_bytes(string path, Vec<byte> buf) -> Result<int, IoError> {
 ///
 /// # Errors
 ///
-/// `IoError::NotFound` when the file does not exist and `IoError::InvalidInput`
+/// `io::IoError::NotFound` when the file does not exist and `io::IoError::InvalidInput`
 /// when it is not valid UTF-8.
 ///
 /// # Examples

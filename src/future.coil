@@ -142,7 +142,7 @@ impl Promise<T> {
 
 /// Tasks of one scope, handed back in the order they finish.
 ///
-/// `Task::join` waits for one particular task; `Group::next` gives whichever
+/// `task::Task::join` waits for one particular task; `Group::next` gives whichever
 /// finishes next, which is what every "first one wins" or "as they come"
 /// pattern needs. A child counts as finished when it returns, panics or is
 /// cancelled.
